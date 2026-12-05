@@ -12,6 +12,8 @@ import javax.naming.InvalidNameException;
 import javax.naming.ldap.LdapName;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -20,9 +22,13 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * Layer-7 authorization on top of mTLS. Tomcat has already rejected any client that did not
  * present a certificate signed by a trusted CA ({@code server.ssl.client-auth=need}); this
  * filter additionally checks that the certificate identifies an allow-listed caller.
+ *
+ * <p>Ordered before Spring Security's filter chain: the transport identity is checked first, so an
+ * unknown CN gets 403 even when it carries a valid access token.
  */
 @Slf4j
 @Component
+@Order(SecurityFilterProperties.DEFAULT_FILTER_ORDER - 10)
 @RequiredArgsConstructor
 public class ClientCertificateFilter extends OncePerRequestFilter {
 

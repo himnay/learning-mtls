@@ -2,11 +2,16 @@ package com.org.mtls.consumer.config;
 
 import feign.Client;
 import feign.Request;
+import feign.RequestInterceptor;
 import feign.http2client.Http2Client;
 import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.boot.http.client.JdkHttpClientBuilder;
 import org.springframework.boot.ssl.SslBundles;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
 
 /**
  * Feign configuration of {@code ProducerClient} only. Deliberately not a {@code @Configuration}: its
@@ -32,5 +37,29 @@ public class ProducerFeignConfiguration {
     @Bean
     Request.Options producerFeignOptions(ProducerClientProperties properties) {
         return new Request.Options(properties.timeout(), properties.timeout(), true);
+    }
+
+    /**
+     * Adds {@code Authorization: Bearer <token>} to every call. The token comes from Keycloak's token
+     * endpoint (client credentials grant, {@code service-consumer} / its secret, scope
+     * {@code greetings.read}) and is cached by the manager until shortly before it expires.
+     * So each request to the producer carries two credentials: the client certificate on the TLS
+     * connection and this access token in the HTTP request.
+     */
+    @Bean
+    RequestInterceptor producerBearerTokenInterceptor(
+            OAuth2AuthorizedClientManager authorizedClientManager, ProducerClientProperties properties) {
+        OAuth2AuthorizeRequest authorizeRequest = OAuth2AuthorizeRequest
+                .withClientRegistrationId(properties.oauth2RegistrationId())
+                .principal(properties.oauth2RegistrationId())   // no end user: the client acts for itself
+                .build();
+
+        return template -> {
+            OAuth2AuthorizedClient authorized = authorizedClientManager.authorize(authorizeRequest);
+            if (authorized == null) {
+                throw new IllegalStateException("No access token for registration " + properties.oauth2RegistrationId());
+            }
+            template.header(HttpHeaders.AUTHORIZATION, "Bearer " + authorized.getAccessToken().getTokenValue());
+        };
     }
 }

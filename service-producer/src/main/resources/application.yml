@@ -19,6 +19,16 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Read by SecurityConfig's KidJwtDecoder (Auth0 java-jwt + jwks-rsa): the token's kid picks the key from the JWKS
+          # named in <issuer>/.well-known/openid-configuration, downloaded on the first request
+          # (not at startup), so the service starts even while Keycloak is down.
+          issuer-uri: ${OAUTH_ISSUER_URI:http://localhost:8180/realms/mtls-demo}
+          # Reject tokens minted for another API: the greetings.read scope adds aud=service-producer
+          audiences: service-producer
   ssl:
     bundle:
       jks:

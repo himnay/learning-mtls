@@ -1,7 +1,7 @@
 {
   "_type": "export",
   "__export_format": 4,
-  "__export_date": "2026-09-23T00:00:00.000Z",
+  "__export_date": "2026-12-05T00:00:00.000Z",
   "__export_source": "learning-mtls.manual",
   "resources": [
     {
@@ -10,7 +10,7 @@
       "parentId": null,
       "name": "learning-mtls",
       "scope": "collection",
-      "description": "Mutual-TLS demo: service-consumer (:9443, one-way TLS) calls service-producer (:8443, client-auth=need) with its client certificate.\n\nCertificates are not part of an Insomnia import. Set them once via the collection sidebar → **Certificates**:\n\n1. **Add CA Certificate** → `<repo>/insomnia-certs/ca.crt` (root README → 19.2) — do this before sending any request\n2. **Add Client Certificate** → Host `localhost:8443`, PFX or PKCS12 `<repo>/service-consumer/src/main/resources/ssl/service-consumer-keystore.p12`, Passphrase `changeit`\n3. **Add Client Certificate** → Host `127.0.0.1:8443`, PFX or PKCS12 `<repo>/service-producer/src/test/resources/ssl/service-unknown-keystore.p12`, Passphrase `changeit`"
+      "description": "Mutual-TLS + OAuth 2.0 demo: service-consumer (:9443, one-way TLS, bearer token) calls service-producer (:8443, client-auth=need, bearer token) with its client certificate and a client-credentials token from Keycloak (:8180, realm `mtls-demo`).\n\n**Tokens are fetched for you.** Requests that need one use an environment variable (`helloToken`, `greetingsToken`, `adminToken`, …) that chains to a token request in the *Keycloak* folders and re-sends it once the cached response is older than 240 s (tokens live 300 s). Start Keycloak first: `docker compose up -d` (root README → 20).\n\nCertificates are not part of an Insomnia import. Set them once via the collection sidebar → **Certificates**:\n\n1. **Add CA Certificate** → `<repo>/insomnia-certs/ca.crt` (root README → 19.2) — do this before sending any request\n2. **Add Client Certificate** → Host `localhost:8443`, PFX or PKCS12 `<repo>/service-consumer/src/main/resources/ssl/service-consumer-keystore.p12`, Passphrase `changeit`\n3. **Add Client Certificate** → Host `127.0.0.1:8443`, PFX or PKCS12 `<repo>/service-producer/src/test/resources/ssl/service-unknown-keystore.p12`, Passphrase `changeit`\n\nKeycloak runs on plain HTTP in this demo, so it needs no certificate."
     },
     {
       "_id": "env_base",
@@ -20,15 +20,49 @@
       "data": {
         "consumerUrl": "https://localhost:9443",
         "producerUrl": "https://localhost:8443",
-        "producerUrlAsUnknown": "https://127.0.0.1:8443"
+        "producerUrlAsUnknown": "https://127.0.0.1:8443",
+        "keycloakUrl": "http://localhost:8180",
+        "realm": "mtls-demo",
+        "realmUrl": "{{ _.keycloakUrl }}/realms/{{ _.realm }}",
+        "oidcUrl": "{{ _.realmUrl }}/protocol/openid-connect",
+        "adminUrl": "{{ _.keycloakUrl }}/admin/realms/{{ _.realm }}",
+        "kcAdminUsername": "admin",
+        "kcAdminPassword": "admin",
+        "insomniaClientId": "insomnia-client",
+        "insomniaClientSecret": "insomnia-client-secret",
+        "consumerClientId": "service-consumer",
+        "consumerClientSecret": "service-consumer-secret",
+        "producerClientId": "service-producer",
+        "producerClientSecret": "service-producer-secret",
+        "untrustedClientId": "untrusted-client",
+        "untrustedClientSecret": "untrusted-client-secret",
+        "adminClientId": "mtls-admin",
+        "adminClientSecret": "mtls-admin-secret",
+        "publicClientId": "insomnia-public",
+        "redirectUri": "http://localhost/insomnia/callback",
+        "demoUsername": "demo",
+        "demoPassword": "demo",
+        "newUsername": "alice",
+        "newRoleName": "greetings-auditor",
+        "helloToken": "{% response 'body', 'req_kc_cc_insomnia_hello', 'b64::JC5hY2Nlc3NfdG9rZW4=::46b', 'when-expired', 240 %}",
+        "greetingsToken": "{% response 'body', 'req_kc_cc_insomnia_greetings', 'b64::JC5hY2Nlc3NfdG9rZW4=::46b', 'when-expired', 240 %}",
+        "consumerToken": "{% response 'body', 'req_kc_cc_consumer', 'b64::JC5hY2Nlc3NfdG9rZW4=::46b', 'when-expired', 240 %}",
+        "untrustedToken": "{% response 'body', 'req_kc_cc_untrusted', 'b64::JC5hY2Nlc3NfdG9rZW4=::46b', 'when-expired', 240 %}",
+        "realmAdminToken": "{% response 'body', 'req_kc_cc_admin', 'b64::JC5hY2Nlc3NfdG9rZW4=::46b', 'when-expired', 240 %}",
+        "adminToken": "{% response 'body', 'req_kc_admin_token', 'b64::JC5hY2Nlc3NfdG9rZW4=::46b', 'when-expired', 50 %}",
+        "userToken": "{% response 'body', 'req_kc_password', 'b64::JC5hY2Nlc3NfdG9rZW4=::46b', 'when-expired', 240 %}",
+        "userRefreshToken": "{% response 'body', 'req_kc_password', 'b64::JC5yZWZyZXNoX3Rva2Vu::46b', 'no-history', 0 %}",
+        "deviceCode": "{% response 'body', 'req_kc_device_auth', 'b64::JC5kZXZpY2VfY29kZQ==::46b', 'no-history', 0 %}",
+        "insomniaClientUuid": "{% response 'body', 'req_kc_admin_client_lookup', 'b64::JFswXS5pZA==::46b', 'no-history', 0 %}",
+        "newUserId": "{% response 'body', 'req_kc_admin_user_lookup', 'b64::JFswXS5pZA==::46b', 'never', 0 %}"
       }
     },
     {
       "_id": "fld_consumer",
       "_type": "request_group",
       "parentId": "wrk_learning_mtls",
-      "name": "service-consumer — one-way TLS (localhost:9443)",
-      "description": "No client certificate needed; only the CA certificate. For each request the consumer calls service-producer over mTLS, presenting its own client certificate.",
+      "name": "service-consumer — one-way TLS + bearer token (localhost:9443)",
+      "description": "No client certificate needed; only the CA certificate. Each request carries `helloToken` (insomnia-client, scope `hello.read`, aud `service-consumer`). For each call the consumer gets its *own* client-credentials token (service-consumer, scope `greetings.read`) and calls service-producer over mTLS with it.",
       "metaSortKey": 100
     },
     {
@@ -36,10 +70,16 @@
       "_type": "request",
       "parentId": "fld_consumer",
       "name": "GET — Hello via producer (fr)",
-      "description": "Expected: `200`. `upstream.callerCn` = `service-consumer` is the CN the producer read from the consumer's client certificate — proof that mTLS happened.",
+      "description": "Expected: `200`. `callerClientId` = `insomnia-client` (the token you sent); `upstream.callerClientId` = `service-consumer` (the token the consumer sent) and `upstream.callerCn` = `service-consumer` (its client certificate) — proof of both layers.",
       "method": "GET",
       "url": "{{ _.consumerUrl }}/api/v1/hello/himansu?lang=fr",
-      "metaSortKey": 110
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.helloToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 101
     },
     {
       "_id": "req_consumer_hello_default",
@@ -49,7 +89,13 @@
       "description": "Expected: `200`, `lang` defaults to `en` → `Hello, himansu!`.",
       "method": "GET",
       "url": "{{ _.consumerUrl }}/api/v1/hello/himansu",
-      "metaSortKey": 120
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.helloToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 102
     },
     {
       "_id": "req_consumer_hello_unknown_lang",
@@ -59,33 +105,70 @@
       "description": "Expected: `404` `application/problem+json` — `Greeting not found upstream` (the producer's 404 passed through).",
       "method": "GET",
       "url": "{{ _.consumerUrl }}/api/v1/hello/himansu?lang=xx",
-      "metaSortKey": 130
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.helloToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 103
+    },
+    {
+      "_id": "req_consumer_hello_oauth2_tab",
+      "_type": "request",
+      "parentId": "fld_consumer",
+      "name": "GET — Hello, token via Insomnia's OAuth 2.0 tab",
+      "description": "Same call, but the token comes from Insomnia's built-in **Auth → OAuth 2.0** (grant type *Client Credentials*) instead of a chained token request. Open the Auth tab → **Fetch Tokens** to see the raw token response. Expected: `200`, `¡Hola, himansu!`.",
+      "method": "GET",
+      "url": "{{ _.consumerUrl }}/api/v1/hello/himansu?lang=es",
+      "authentication": {
+        "type": "oauth2",
+        "grantType": "client_credentials",
+        "accessTokenUrl": "{{ _.oidcUrl }}/token",
+        "clientId": "{{ _.insomniaClientId }}",
+        "clientSecret": "{{ _.insomniaClientSecret }}",
+        "scope": "hello.read",
+        "credentialsInBody": false,
+        "disabled": false
+      },
+      "metaSortKey": 104
     },
     {
       "_id": "req_consumer_health",
       "_type": "request",
       "parentId": "fld_consumer",
       "name": "GET — Consumer Health",
+      "description": "Open: no token needed.",
       "method": "GET",
       "url": "{{ _.consumerUrl }}/actuator/health",
-      "metaSortKey": 140
+      "metaSortKey": 105
     },
     {
       "_id": "req_consumer_info",
       "_type": "request",
       "parentId": "fld_consumer",
       "name": "GET — Consumer Info",
-      "description": "`app.downstream` shows the producer URL the consumer calls.",
+      "description": "Open: no token needed. `app.downstream` shows the producer URL the consumer calls.",
       "method": "GET",
       "url": "{{ _.consumerUrl }}/actuator/info",
-      "metaSortKey": 150
+      "metaSortKey": 106
+    },
+    {
+      "_id": "req_consumer_resource_metadata",
+      "_type": "request",
+      "parentId": "fld_consumer",
+      "name": "GET — OAuth protected resource metadata (RFC 9728)",
+      "description": "Published by Spring Security's resource server; the `resource_metadata` parameter of every `WWW-Authenticate: Bearer` challenge points here.",
+      "method": "GET",
+      "url": "{{ _.consumerUrl }}/.well-known/oauth-protected-resource",
+      "metaSortKey": 107
     },
     {
       "_id": "fld_producer_allowed",
       "_type": "request_group",
       "parentId": "wrk_learning_mtls",
-      "name": "service-producer — mTLS as service-consumer (localhost:8443)",
-      "description": "Uses the client certificate configured for host `localhost:8443`: `service-consumer-keystore.p12`, CN `service-consumer`, which is allow-listed.",
+      "name": "service-producer — mTLS as service-consumer + bearer token (localhost:8443)",
+      "description": "Uses the client certificate configured for host `localhost:8443`: `service-consumer-keystore.p12`, CN `service-consumer`, which is allow-listed — plus `greetingsToken` (insomnia-client asking for scope `greetings.read`, which adds aud `service-producer`).",
       "metaSortKey": 200
     },
     {
@@ -93,10 +176,16 @@
       "_type": "request",
       "parentId": "fld_producer_allowed",
       "name": "GET — Greeting (fr)",
-      "description": "Expected: `200` — `Bonjour, himansu !` read from PostgreSQL, `callerCn` = `service-consumer`.",
+      "description": "Expected: `200` — `Bonjour, himansu !` read from PostgreSQL, `callerCn` = `service-consumer` (certificate), `callerClientId` = `insomnia-client` (token).",
       "method": "GET",
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu?lang=fr",
-      "metaSortKey": 210
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.greetingsToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 201
     },
     {
       "_id": "req_producer_greeting_default",
@@ -106,7 +195,29 @@
       "description": "Expected: `200`, `lang` defaults to `en`. Seeded languages: `en`, `fr`, `es`, `de`, `hi`.",
       "method": "GET",
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu",
-      "metaSortKey": 220
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.greetingsToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 202
+    },
+    {
+      "_id": "req_producer_greeting_as_consumer",
+      "_type": "request",
+      "parentId": "fld_producer_allowed",
+      "name": "GET — Greeting with service-consumer's own token",
+      "description": "Replays exactly what service-consumer sends: its certificate and a token from its own client credentials. Expected: `200`, `callerClientId` = `service-consumer`.",
+      "method": "GET",
+      "url": "{{ _.producerUrl }}/api/v1/greetings/himansu?lang=hi",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.consumerToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 203
     },
     {
       "_id": "req_producer_greeting_unknown_lang",
@@ -116,44 +227,57 @@
       "description": "Expected: `404` `application/problem+json` — `No greeting template for language 'xx'`.",
       "method": "GET",
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu?lang=xx",
-      "metaSortKey": 230
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.greetingsToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 204
     },
     {
       "_id": "req_producer_health",
       "_type": "request",
       "parentId": "fld_producer_allowed",
       "name": "GET — Producer Health",
+      "description": "Open at the OAuth layer and exempt from the CN check.",
       "method": "GET",
       "url": "{{ _.producerUrl }}/actuator/health",
-      "metaSortKey": 240
+      "metaSortKey": 205
     },
     {
       "_id": "req_producer_info",
       "_type": "request",
       "parentId": "fld_producer_allowed",
       "name": "GET — Producer Info",
-      "description": "Expected: `200` — `/actuator/info` requires an allow-listed CN.",
+      "description": "Expected: `200` — no token needed, but `/actuator/info` requires an allow-listed CN.",
       "method": "GET",
       "url": "{{ _.producerUrl }}/actuator/info",
-      "metaSortKey": 250
+      "metaSortKey": 206
     },
     {
       "_id": "fld_producer_unknown",
       "_type": "request_group",
       "parentId": "wrk_learning_mtls",
       "name": "service-producer — mTLS as service-unknown (127.0.0.1:8443)",
-      "description": "Uses the client certificate configured for host `127.0.0.1:8443`: `service-unknown-keystore.p12`, CN `service-unknown`. The TLS handshake succeeds (same CA), then the CN allow-list rejects the caller. Same producer as `localhost:8443` — its certificate is valid for both names (SAN).",
+      "description": "Uses the client certificate configured for host `127.0.0.1:8443`: `service-unknown-keystore.p12`, CN `service-unknown`. The TLS handshake succeeds (same CA), then the CN allow-list rejects the caller — before the token is even looked at. Same producer as `localhost:8443` — its certificate is valid for both names (SAN).",
       "metaSortKey": 300
     },
     {
       "_id": "req_unknown_greeting",
       "_type": "request",
       "parentId": "fld_producer_unknown",
-      "name": "GET — Greeting (403 Forbidden)",
-      "description": "Expected: `403` — Spring Boot's default error JSON (not a problem detail), because `ClientCertificateFilter` rejects the request before Spring MVC.",
+      "name": "GET — Greeting with a valid token (403 Forbidden)",
+      "description": "Expected: `403` — Spring Boot's default error JSON (not a problem detail), because `ClientCertificateFilter` runs before Spring Security and rejects the request. A valid token does not make up for an unknown certificate.",
       "method": "GET",
       "url": "{{ _.producerUrlAsUnknown }}/api/v1/greetings/himansu",
-      "metaSortKey": 310
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.greetingsToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 301
     },
     {
       "_id": "req_unknown_health",
@@ -163,7 +287,7 @@
       "description": "Expected: `200` — `/actuator/health` skips the CN allow-list; the TLS layer still requires a CA-signed client certificate.",
       "method": "GET",
       "url": "{{ _.producerUrlAsUnknown }}/actuator/health",
-      "metaSortKey": 320
+      "metaSortKey": 302
     },
     {
       "_id": "req_unknown_info",
@@ -173,7 +297,7 @@
       "description": "Expected: `403` — unlike health, `/actuator/info` goes through the CN allow-list.",
       "method": "GET",
       "url": "{{ _.producerUrlAsUnknown }}/actuator/info",
-      "metaSortKey": 330
+      "metaSortKey": 303
     },
     {
       "_id": "fld_producer_no_cert",
@@ -188,10 +312,1287 @@
       "_type": "request",
       "parentId": "fld_producer_no_cert",
       "name": "GET — Greeting without client cert (TLS alert)",
-      "description": "Expected: no HTTP response. Tomcat (`client-auth: need`) aborts the handshake with TLS alert 116 `certificate_required`; Insomnia reports curl error 56, `Failure when receiving data from the peer`.",
+      "description": "Expected: no HTTP response. Tomcat (`client-auth: need`) aborts the handshake with TLS alert 116 `certificate_required`; Insomnia reports curl error 56, `Failure when receiving data from the peer`. A token cannot help: HTTP never starts.",
       "method": "GET",
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu",
-      "metaSortKey": 410
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.greetingsToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 401
+    },
+    {
+      "_id": "fld_oauth_failures",
+      "_type": "request_group",
+      "parentId": "wrk_learning_mtls",
+      "name": "OAuth 2.0 — rejected tokens (401 / 403)",
+      "description": "Right certificate, wrong token. A `401` carries a `WWW-Authenticate: Bearer error=\"invalid_token\"` header saying why (missing, bad signature, expired, wrong `aud`); a `403` means the token is valid but lacks the scope (`error=\"insufficient_scope\"`).",
+      "metaSortKey": 500
+    },
+    {
+      "_id": "req_oauth_consumer_no_token",
+      "_type": "request",
+      "parentId": "fld_oauth_failures",
+      "name": "GET — Consumer without token (401)",
+      "description": "Expected: `401`, `WWW-Authenticate: Bearer`.",
+      "method": "GET",
+      "url": "{{ _.consumerUrl }}/api/v1/hello/himansu",
+      "metaSortKey": 501
+    },
+    {
+      "_id": "req_oauth_consumer_untrusted",
+      "_type": "request",
+      "parentId": "fld_oauth_failures",
+      "name": "GET — Consumer with untrusted-client token (401, aud)",
+      "description": "untrusted-client may not request `hello.read`, so its token has no `aud` = `service-consumer`. Expected: `401`, `error_description` … `The aud claim is not valid`.",
+      "method": "GET",
+      "url": "{{ _.consumerUrl }}/api/v1/hello/himansu",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.untrustedToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 502
+    },
+    {
+      "_id": "req_oauth_consumer_garbage",
+      "_type": "request",
+      "parentId": "fld_oauth_failures",
+      "name": "GET — Consumer with a forged token (401)",
+      "description": "A syntactically valid JWT not signed by Keycloak. Expected: `401` — signature check against the realm's JWKS fails.",
+      "method": "GET",
+      "url": "{{ _.consumerUrl }}/api/v1/hello/himansu",
+      "authentication": {
+        "type": "bearer",
+        "prefix": "",
+        "disabled": false,
+        "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgxODAvcmVhbG1zL210bHMtZGVtbyIsImF1ZCI6InNlcnZpY2UtY29uc3VtZXIiLCJzY29wZSI6ImhlbGxvLnJlYWQiLCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl"
+      },
+      "metaSortKey": 503
+    },
+    {
+      "_id": "req_oauth_producer_no_token",
+      "_type": "request",
+      "parentId": "fld_oauth_failures",
+      "name": "GET — Producer without token (401)",
+      "description": "Allowed certificate, no token. Expected: `401`.",
+      "method": "GET",
+      "url": "{{ _.producerUrl }}/api/v1/greetings/himansu",
+      "metaSortKey": 504
+    },
+    {
+      "_id": "req_oauth_producer_hello_token",
+      "_type": "request",
+      "parentId": "fld_oauth_failures",
+      "name": "GET — Producer with a hello.read-only token (401, aud)",
+      "description": "`helloToken` is for service-consumer (aud `service-consumer`). The producer only accepts aud `service-producer`. Expected: `401`, `The aud claim is not valid`.",
+      "method": "GET",
+      "url": "{{ _.producerUrl }}/api/v1/greetings/himansu",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.helloToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 505
+    },
+    {
+      "_id": "fld_kc_discovery",
+      "_type": "request_group",
+      "parentId": "wrk_learning_mtls",
+      "name": "Keycloak — 1. Discovery and keys",
+      "description": "Public endpoints, no authentication. Everything a client or resource server needs to find the other endpoints and verify token signatures.",
+      "metaSortKey": 600
+    },
+    {
+      "_id": "req_kc_oidc_config",
+      "_type": "request",
+      "parentId": "fld_kc_discovery",
+      "name": "GET — OpenID Connect discovery",
+      "description": "`issuer`, every endpoint URL, supported grants, scopes and signing algorithms. Spring's `issuer-uri` reads this document.",
+      "method": "GET",
+      "url": "{{ _.realmUrl }}/.well-known/openid-configuration",
+      "metaSortKey": 601
+    },
+    {
+      "_id": "req_kc_oauth_as_metadata",
+      "_type": "request",
+      "parentId": "fld_kc_discovery",
+      "name": "GET — OAuth 2.0 authorization server metadata (RFC 8414)",
+      "description": "The plain-OAuth twin of the OIDC document, at the RFC 8414 location.",
+      "method": "GET",
+      "url": "{{ _.keycloakUrl }}/.well-known/oauth-authorization-server/realms/{{ _.realm }}",
+      "metaSortKey": 602
+    },
+    {
+      "_id": "req_kc_uma2_config",
+      "_type": "request",
+      "parentId": "fld_kc_discovery",
+      "name": "GET — UMA 2.0 configuration",
+      "description": "Keycloak Authorization Services (User-Managed Access) metadata.",
+      "method": "GET",
+      "url": "{{ _.realmUrl }}/.well-known/uma2-configuration",
+      "metaSortKey": 603
+    },
+    {
+      "_id": "req_kc_jwks",
+      "_type": "request",
+      "parentId": "fld_kc_discovery",
+      "name": "GET — JSON Web Key Set (certs)",
+      "description": "Public keys of the realm. Match a token header's `kid` with a key here; the services fetch and cache this.",
+      "method": "GET",
+      "url": "{{ _.oidcUrl }}/certs",
+      "metaSortKey": 604
+    },
+    {
+      "_id": "req_kc_realm_info",
+      "_type": "request",
+      "parentId": "fld_kc_discovery",
+      "name": "GET — Realm public info",
+      "description": "Realm name, public key (PEM body) and the token-service URLs.",
+      "method": "GET",
+      "url": "{{ _.realmUrl }}",
+      "metaSortKey": 605
+    },
+    {
+      "_id": "fld_kc_cc",
+      "_type": "request_group",
+      "parentId": "wrk_learning_mtls",
+      "name": "Keycloak — 2. Token endpoint: client credentials",
+      "description": "`POST {{ oidcUrl }}/token` with `grant_type=client_credentials`: a client authenticates as itself; no user, no refresh token. Paste an `access_token` into https://jwt.io (or any JWT decoder) to see `aud`, `azp`, `scope`.",
+      "metaSortKey": 700
+    },
+    {
+      "_id": "req_kc_cc_insomnia_hello",
+      "_type": "request",
+      "parentId": "fld_kc_cc",
+      "name": "POST — insomnia-client, default scope (hello.read)",
+      "description": "Client authentication `client_secret_post` (id + secret in the form body). Token: scope `hello.read`, aud `service-consumer`. Feeds `helloToken`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "client_credentials"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.insomniaClientId }}"
+          },
+          {
+            "name": "client_secret",
+            "value": "{{ _.insomniaClientSecret }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 701
+    },
+    {
+      "_id": "req_kc_cc_insomnia_greetings",
+      "_type": "request",
+      "parentId": "fld_kc_cc",
+      "name": "POST — insomnia-client + scope greetings.read",
+      "description": "Asks for the optional scope `greetings.read` too. Token: scope `hello.read greetings.read`, aud `[service-producer, service-consumer]`. Feeds `greetingsToken`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "client_credentials"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.insomniaClientId }}"
+          },
+          {
+            "name": "client_secret",
+            "value": "{{ _.insomniaClientSecret }}"
+          },
+          {
+            "name": "scope",
+            "value": "greetings.read"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 702
+    },
+    {
+      "_id": "req_kc_cc_consumer",
+      "_type": "request",
+      "parentId": "fld_kc_cc",
+      "name": "POST — service-consumer + greetings.read (Basic auth)",
+      "description": "Exactly the request service-consumer makes before calling the producer: client authentication `client_secret_basic` (`Authorization: Basic base64(id:secret)`). Feeds `consumerToken`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "client_credentials"
+          },
+          {
+            "name": "scope",
+            "value": "greetings.read"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "authentication": {
+        "type": "basic",
+        "username": "{{ _.consumerClientId }}",
+        "password": "{{ _.consumerClientSecret }}",
+        "useISO88591": false,
+        "disabled": false
+      },
+      "metaSortKey": 703
+    },
+    {
+      "_id": "req_kc_cc_untrusted",
+      "_type": "request",
+      "parentId": "fld_kc_cc",
+      "name": "POST — untrusted-client (no API scope)",
+      "description": "A valid client with no API scope: token has no `aud`, empty `scope`. Feeds `untrustedToken`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "client_credentials"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.untrustedClientId }}"
+          },
+          {
+            "name": "client_secret",
+            "value": "{{ _.untrustedClientSecret }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 704
+    },
+    {
+      "_id": "req_kc_cc_untrusted_scope",
+      "_type": "request",
+      "parentId": "fld_kc_cc",
+      "name": "POST — untrusted-client asks for greetings.read (400)",
+      "description": "Expected: `400` `{\"error\":\"invalid_scope\"}` — the scope is not assigned to this client.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "client_credentials"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.untrustedClientId }}"
+          },
+          {
+            "name": "client_secret",
+            "value": "{{ _.untrustedClientSecret }}"
+          },
+          {
+            "name": "scope",
+            "value": "greetings.read"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 705
+    },
+    {
+      "_id": "req_kc_cc_bad_secret",
+      "_type": "request",
+      "parentId": "fld_kc_cc",
+      "name": "POST — wrong client secret (401)",
+      "description": "Expected: `401` `{\"error\":\"unauthorized_client\"}` (Keycloak's answer for failed client authentication).",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "client_credentials"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.insomniaClientId }}"
+          },
+          {
+            "name": "client_secret",
+            "value": "not-the-secret"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 706
+    },
+    {
+      "_id": "req_kc_cc_admin",
+      "_type": "request",
+      "parentId": "fld_kc_cc",
+      "name": "POST — mtls-admin (Admin REST API token for this realm)",
+      "description": "Service account with `realm-management/realm-admin` and the `kc-admin-api` scope (aud = the realm's admin URL). Feeds `realmAdminToken`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "client_credentials"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.adminClientId }}"
+          },
+          {
+            "name": "client_secret",
+            "value": "{{ _.adminClientSecret }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 707
+    },
+    {
+      "_id": "fld_kc_user",
+      "_type": "request_group",
+      "parentId": "wrk_learning_mtls",
+      "name": "Keycloak — 3. Token endpoint: user flows (insomnia-public, demo / demo)",
+      "description": "Grants where a user signs in, through the public client `insomnia-public` (no secret). User `demo`, password `demo`.",
+      "metaSortKey": 800
+    },
+    {
+      "_id": "req_kc_auth_code_pkce",
+      "_type": "request",
+      "parentId": "fld_kc_user",
+      "name": "GET — Userinfo via authorization code + PKCE (OAuth 2.0 tab)",
+      "description": "Auth tab → OAuth 2.0, grant *Authorization Code*, PKCE S256. Send (or **Fetch Tokens**): Insomnia opens Keycloak's login page — sign in as `demo` / `demo` — catches the redirect to `http://localhost/insomnia/callback`, swaps the code (+ `code_verifier`) for tokens and calls userinfo.",
+      "method": "GET",
+      "url": "{{ _.oidcUrl }}/userinfo",
+      "authentication": {
+        "type": "oauth2",
+        "grantType": "authorization_code",
+        "authorizationUrl": "{{ _.oidcUrl }}/auth",
+        "accessTokenUrl": "{{ _.oidcUrl }}/token",
+        "clientId": "{{ _.publicClientId }}",
+        "clientSecret": "",
+        "redirectUrl": "{{ _.redirectUri }}",
+        "scope": "openid profile email greetings.read",
+        "usePkce": true,
+        "pkceMethod": "S256",
+        "credentialsInBody": true,
+        "disabled": false
+      },
+      "metaSortKey": 801
+    },
+    {
+      "_id": "req_kc_password",
+      "_type": "request",
+      "parentId": "fld_kc_user",
+      "name": "POST — Password grant (legacy)",
+      "description": "Resource Owner Password Credentials: the client sees the user's password. Removed from OAuth 2.1 — here only to get a user token in one step. Returns access, refresh and ID tokens. Feeds `userToken`, `userRefreshToken`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "password"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.publicClientId }}"
+          },
+          {
+            "name": "username",
+            "value": "{{ _.demoUsername }}"
+          },
+          {
+            "name": "password",
+            "value": "{{ _.demoPassword }}"
+          },
+          {
+            "name": "scope",
+            "value": "openid greetings.read"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 802
+    },
+    {
+      "_id": "req_kc_refresh",
+      "_type": "request",
+      "parentId": "fld_kc_user",
+      "name": "POST — Refresh token grant",
+      "description": "Swaps the refresh token from the password grant for a new access token without the password. Send the password grant first.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "refresh_token"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.publicClientId }}"
+          },
+          {
+            "name": "refresh_token",
+            "value": "{{ _.userRefreshToken }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 803
+    },
+    {
+      "_id": "req_kc_device_auth",
+      "_type": "request",
+      "parentId": "fld_kc_user",
+      "name": "POST — Device authorization request (RFC 8628)",
+      "description": "For devices without a browser. Returns `user_code` and `verification_uri_complete`: open that URL, sign in as `demo`, approve — then send *Device token poll*.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/auth/device",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "client_id",
+            "value": "{{ _.publicClientId }}"
+          },
+          {
+            "name": "scope",
+            "value": "openid"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 804
+    },
+    {
+      "_id": "req_kc_device_token",
+      "_type": "request",
+      "parentId": "fld_kc_user",
+      "name": "POST — Device token poll",
+      "description": "Before approval: `400 authorization_pending` (poll again after `interval` seconds). After approval: tokens.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "urn:ietf:params:oauth:grant-type:device_code"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.publicClientId }}"
+          },
+          {
+            "name": "device_code",
+            "value": "{{ _.deviceCode }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 805
+    },
+    {
+      "_id": "req_kc_par",
+      "_type": "request",
+      "parentId": "fld_kc_user",
+      "name": "POST — Pushed authorization request (RFC 9126)",
+      "description": "Sends the authorization parameters back-channel; returns a `request_uri`. Open `{{ oidcUrl }}/auth?client_id=insomnia-public&request_uri=<request_uri>` in a browser to continue the code flow.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/ext/par/request",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "client_id",
+            "value": "{{ _.publicClientId }}"
+          },
+          {
+            "name": "response_type",
+            "value": "code"
+          },
+          {
+            "name": "redirect_uri",
+            "value": "{{ _.redirectUri }}"
+          },
+          {
+            "name": "scope",
+            "value": "openid"
+          },
+          {
+            "name": "code_challenge",
+            "value": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+          },
+          {
+            "name": "code_challenge_method",
+            "value": "S256"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 806
+    },
+    {
+      "_id": "fld_kc_token_mgmt",
+      "_type": "request_group",
+      "parentId": "wrk_learning_mtls",
+      "name": "Keycloak — 4. Introspection, userinfo, revocation, logout",
+      "description": "What a resource server or client does with a token after it is issued. Keycloak 26 only lets a client introspect a token when that client is in the token's `aud` (or is its `azp`).",
+      "metaSortKey": 900
+    },
+    {
+      "_id": "req_kc_introspect_consumer",
+      "_type": "request",
+      "parentId": "fld_kc_token_mgmt",
+      "name": "POST — Introspect helloToken as service-consumer",
+      "description": "RFC 7662, the alternative to local JWT validation: ask Keycloak. service-consumer is in the token's `aud` → `{\"active\": true, …}`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token/introspect",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "token",
+            "value": "{{ _.helloToken }}"
+          },
+          {
+            "name": "token_type_hint",
+            "value": "access_token"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "authentication": {
+        "type": "basic",
+        "username": "{{ _.consumerClientId }}",
+        "password": "{{ _.consumerClientSecret }}",
+        "useISO88591": false,
+        "disabled": false
+      },
+      "metaSortKey": 901
+    },
+    {
+      "_id": "req_kc_introspect_producer",
+      "_type": "request",
+      "parentId": "fld_kc_token_mgmt",
+      "name": "POST — Introspect greetingsToken as service-producer",
+      "description": "`service-producer` exists in Keycloak only to authenticate here. Expected: `active: true`, scope `greetings.read hello.read`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token/introspect",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "token",
+            "value": "{{ _.greetingsToken }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "authentication": {
+        "type": "basic",
+        "username": "{{ _.producerClientId }}",
+        "password": "{{ _.producerClientSecret }}",
+        "useISO88591": false,
+        "disabled": false
+      },
+      "metaSortKey": 902
+    },
+    {
+      "_id": "req_kc_introspect_not_audience",
+      "_type": "request",
+      "parentId": "fld_kc_token_mgmt",
+      "name": "POST — Introspect as a client outside aud (inactive)",
+      "description": "untrusted-client is not in `helloToken`'s audience. Expected: `{\"active\": false}` — no detail leaks.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token/introspect",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "token",
+            "value": "{{ _.helloToken }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "authentication": {
+        "type": "basic",
+        "username": "{{ _.untrustedClientId }}",
+        "password": "{{ _.untrustedClientSecret }}",
+        "useISO88591": false,
+        "disabled": false
+      },
+      "metaSortKey": 903
+    },
+    {
+      "_id": "req_kc_userinfo",
+      "_type": "request",
+      "parentId": "fld_kc_token_mgmt",
+      "name": "GET — Userinfo (user token)",
+      "description": "OIDC claims about the signed-in user (`sub`, `preferred_username`, `email`, …). Needs a token issued with scope `openid` — a client-credentials token has no user behind it.",
+      "method": "GET",
+      "url": "{{ _.oidcUrl }}/userinfo",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.userToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 904
+    },
+    {
+      "_id": "req_kc_revoke",
+      "_type": "request",
+      "parentId": "fld_kc_token_mgmt",
+      "name": "POST — Revoke refresh token (RFC 7009)",
+      "description": "Expected: `200` with an empty body. Afterwards the *Refresh token grant* fails with `invalid_grant`. Send the password grant again to get a fresh one.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/revoke",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "client_id",
+            "value": "{{ _.publicClientId }}"
+          },
+          {
+            "name": "token",
+            "value": "{{ _.userRefreshToken }}"
+          },
+          {
+            "name": "token_type_hint",
+            "value": "refresh_token"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 905
+    },
+    {
+      "_id": "req_kc_logout",
+      "_type": "request",
+      "parentId": "fld_kc_token_mgmt",
+      "name": "POST — Logout (end the user's session)",
+      "description": "Back-channel logout with the refresh token: ends the SSO session. Expected: `204`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/logout",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "client_id",
+            "value": "{{ _.publicClientId }}"
+          },
+          {
+            "name": "refresh_token",
+            "value": "{{ _.userRefreshToken }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 906
+    },
+    {
+      "_id": "fld_kc_admin",
+      "_type": "request_group",
+      "parentId": "wrk_learning_mtls",
+      "name": "Keycloak — 5. Admin REST API",
+      "description": "`{{ keycloakUrl }}/admin/realms/…` — manage realms, clients, users and roles. `adminToken` is the master realm's `admin` user through `admin-cli` (password grant, all realms, lives 60 s, re-fetched after 50 s). `realmAdminToken` (mtls-admin, client credentials) works too, for `mtls-demo` only. Keycloak 26.8+ wants aud = the admin URL; the `kc-admin-api` scope adds it.\n\nChanges here live until the next `docker compose down`, which drops the Keycloak container and its store; the next `up` re-imports the realm.",
+      "metaSortKey": 1000
+    },
+    {
+      "_id": "req_kc_admin_token",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "POST — Admin token (master / admin-cli / password)",
+      "description": "Bootstrap admin `admin` / `admin` from docker-compose.yml. Feeds `adminToken`.",
+      "method": "POST",
+      "url": "{{ _.keycloakUrl }}/realms/master/protocol/openid-connect/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "password"
+          },
+          {
+            "name": "client_id",
+            "value": "admin-cli"
+          },
+          {
+            "name": "username",
+            "value": "{{ _.kcAdminUsername }}"
+          },
+          {
+            "name": "password",
+            "value": "{{ _.kcAdminPassword }}"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 1001
+    },
+    {
+      "_id": "req_kc_admin_serverinfo",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Server info",
+      "description": "Version, providers, themes, enabled features.",
+      "method": "GET",
+      "url": "{{ _.keycloakUrl }}/admin/serverinfo",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1002
+    },
+    {
+      "_id": "req_kc_admin_realms",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Realms",
+      "description": "Expected: `master` and `mtls-demo`.",
+      "method": "GET",
+      "url": "{{ _.keycloakUrl }}/admin/realms",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1003
+    },
+    {
+      "_id": "req_kc_admin_realm",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Realm mtls-demo",
+      "description": "Full realm representation (token lifespans, events settings, …).",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1004
+    },
+    {
+      "_id": "req_kc_admin_keys",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Realm keys",
+      "description": "Active signing/encryption keys with `kid`, algorithm and certificate.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/keys",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1005
+    },
+    {
+      "_id": "req_kc_admin_clients",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Clients",
+      "description": "All clients of the realm, including built-ins.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/clients?first=0&max=50",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1006
+    },
+    {
+      "_id": "req_kc_admin_clients_realm_admin",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Clients (with realmAdminToken)",
+      "description": "Same call authorized by the mtls-admin service account — a client-credentials token for the Admin API.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/clients?first=0&max=50",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.realmAdminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1007
+    },
+    {
+      "_id": "req_kc_admin_client_lookup",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Client by clientId",
+      "description": "Admin endpoints address clients by internal UUID, not clientId. Feeds `insomniaClientUuid`.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/clients?clientId={{ _.insomniaClientId }}",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1008
+    },
+    {
+      "_id": "req_kc_admin_client_secret",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Client secret",
+      "description": "Expected: `insomnia-client-secret`. (`POST` to the same URL regenerates it — and breaks the `insomniaClientSecret` environment value.)",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/clients/{{ _.insomniaClientUuid }}/client-secret",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1009
+    },
+    {
+      "_id": "req_kc_admin_client_sa_user",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Client's service-account user",
+      "description": "The hidden user `service-account-insomnia-client`: the `sub` of every client-credentials token of this client.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/clients/{{ _.insomniaClientUuid }}/service-account-user",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1010
+    },
+    {
+      "_id": "req_kc_admin_client_default_scopes",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Client default scopes",
+      "description": "Always in the token: `basic`, `roles`, `service_account`, `hello.read`.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/clients/{{ _.insomniaClientUuid }}/default-client-scopes",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1011
+    },
+    {
+      "_id": "req_kc_admin_client_optional_scopes",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Client optional scopes",
+      "description": "Only when asked for with `scope=`: `greetings.read`.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/clients/{{ _.insomniaClientUuid }}/optional-client-scopes",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1012
+    },
+    {
+      "_id": "req_kc_admin_client_scopes",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Client scopes",
+      "description": "Realm-wide scopes with their protocol mappers — see the audience mappers on `greetings.read` and `hello.read`.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/client-scopes",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1013
+    },
+    {
+      "_id": "req_kc_admin_session_stats",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Client session stats",
+      "description": "Active sessions per client. Client-credentials logins create none: their sessions are transient.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/client-session-stats",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1014
+    },
+    {
+      "_id": "req_kc_admin_users",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Users",
+      "description": "Service-account users are not listed.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/users?briefRepresentation=true",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1015
+    },
+    {
+      "_id": "req_kc_admin_users_count",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Users count",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/users/count",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1016
+    },
+    {
+      "_id": "req_kc_admin_user_create",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "POST — Create user",
+      "description": "Expected: `201` with a `Location` header ending in the new user's id; `409` if it exists.",
+      "method": "POST",
+      "url": "{{ _.adminUrl }}/users",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"username\": \"{{ _.newUsername }}\",\n  \"enabled\": true,\n  \"email\": \"{{ _.newUsername }}@example.com\",\n  \"emailVerified\": true,\n  \"firstName\": \"Alice\",\n  \"lastName\": \"Example\",\n  \"credentials\": [\n    {\n      \"type\": \"password\",\n      \"value\": \"{{ _.newUsername }}\",\n      \"temporary\": false\n    }\n  ]\n}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1017
+    },
+    {
+      "_id": "req_kc_admin_user_lookup",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — User by username",
+      "description": "Feeds `newUserId` for the requests below. Send it after *Create user*.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/users?username={{ _.newUsername }}&exact=true",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1018
+    },
+    {
+      "_id": "req_kc_admin_user_reset_password",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "PUT — Reset user password",
+      "description": "Expected: `204`.",
+      "method": "PUT",
+      "url": "{{ _.adminUrl }}/users/{{ _.newUserId }}/reset-password",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"type\": \"password\",\n  \"value\": \"changed-{{ _.newUsername }}\",\n  \"temporary\": false\n}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1019
+    },
+    {
+      "_id": "req_kc_admin_user_sessions",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — User sessions",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/users/{{ _.newUserId }}/sessions",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1020
+    },
+    {
+      "_id": "req_kc_admin_user_delete",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "DELETE — Delete user",
+      "description": "Expected: `204`.",
+      "method": "DELETE",
+      "url": "{{ _.adminUrl }}/users/{{ _.newUserId }}",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1021
+    },
+    {
+      "_id": "req_kc_admin_roles",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Realm roles",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/roles",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1022
+    },
+    {
+      "_id": "req_kc_admin_role_create",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "POST — Create realm role",
+      "description": "Expected: `201`; `409` if it exists.",
+      "method": "POST",
+      "url": "{{ _.adminUrl }}/roles",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"name\": \"{{ _.newRoleName }}\",\n  \"description\": \"Created from Insomnia\"\n}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1023
+    },
+    {
+      "_id": "req_kc_admin_role_delete",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "DELETE — Delete realm role",
+      "description": "Expected: `204`.",
+      "method": "DELETE",
+      "url": "{{ _.adminUrl }}/roles/{{ _.newRoleName }}",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1024
+    },
+    {
+      "_id": "req_kc_admin_events",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Login events",
+      "description": "`CLIENT_LOGIN` (client credentials), `LOGIN`, `CODE_TO_TOKEN`, `INTROSPECT_TOKEN_ERROR`, … — the realm keeps them for one hour.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/events?max=50",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1025
+    },
+    {
+      "_id": "req_kc_admin_admin_events",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "GET — Admin events",
+      "description": "Every change made through this API, with its representation.",
+      "method": "GET",
+      "url": "{{ _.adminUrl }}/admin-events?max=50",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1026
+    },
+    {
+      "_id": "req_kc_admin_logout_all",
+      "_type": "request",
+      "parentId": "fld_kc_admin",
+      "name": "POST — Log out all sessions of the realm",
+      "description": "Ends every user session (refresh tokens stop working). Access tokens already issued stay valid until they expire — that is the cost of local JWT validation.",
+      "method": "POST",
+      "url": "{{ _.adminUrl }}/logout-all",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.adminToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 1027
     }
   ]
 }

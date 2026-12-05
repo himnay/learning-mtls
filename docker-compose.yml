@@ -22,5 +22,35 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # ── Keycloak (OAuth 2.0 authorization server) ──────────────────────────────
+  # Issues client-credentials access tokens that service-consumer sends to
+  # service-producer, and that Insomnia sends to both. Dev mode: plain HTTP and
+  # an in-container H2 store. The realm is imported from keycloak/ on first start;
+  # `docker compose down` throws it away, so the next `up` re-imports a clean copy.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    container_name: mtls-keycloak
+    command: ["start-dev", "--import-realm"]
+    ports:
+      - "8180:8080"   # 8180 on the host: 8080 is a common clash
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      # Fixed public URL: tokens carry iss=http://localhost:8180/realms/mtls-demo
+      # however Keycloak is reached, so the services' issuer check always matches.
+      KC_HOSTNAME: http://localhost:8180
+      KC_HEALTH_ENABLED: "true"
+      KC_LOG_LEVEL: ${KC_LOG_LEVEL:-info}   # e.g. KC_LOG_LEVEL=info,org.keycloak.services:debug
+    volumes:
+      - ./keycloak/realm-mtls-demo.json:/opt/keycloak/data/import/realm-mtls-demo.json:ro
+    healthcheck:
+      # The image has no curl; ask the management port (9000) with bash's /dev/tcp
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\": \"UP\"' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
 volumes:
   postgres-data:

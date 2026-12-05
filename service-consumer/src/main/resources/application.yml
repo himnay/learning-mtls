@@ -9,6 +9,29 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  security:
+    oauth2:
+      # Inbound: callers of /api/v1/hello need a Keycloak token with aud=service-consumer,
+      # verified by SecurityConfig's KidJwtDecoder (Auth0 java-jwt + jwks-rsa, key chosen by the token's kid)
+      resourceserver:
+        jwt:
+          issuer-uri: ${oauth.issuer-uri}
+          audiences: service-consumer
+      # Outbound: client-credentials tokens for calls to service-producer
+      client:
+        registration:
+          service-producer:
+            provider: keycloak
+            client-id: ${OAUTH_CLIENT_ID:service-consumer}
+            # Demo secret, also in keycloak/realm-mtls-demo.json. Override with OAUTH_CLIENT_SECRET.
+            client-secret: ${OAUTH_CLIENT_SECRET:service-consumer-secret}
+            client-authentication-method: client_secret_basic
+            authorization-grant-type: client_credentials
+            scope: greetings.read
+        provider:
+          keycloak:
+            # token-uri, not issuer-uri: an issuer-uri here would make startup call Keycloak
+            token-uri: ${oauth.issuer-uri}/protocol/openid-connect/token
   ssl:
     bundle:
       jks:
@@ -28,11 +51,16 @@ spring:
           options:
             enabled-protocols: TLSv1.3,TLSv1.2
 
+oauth:
+  issuer-uri: ${OAUTH_ISSUER_URI:http://localhost:8180/realms/mtls-demo}
+
 clients:
   producer:
     base-url: ${PRODUCER_URL:https://localhost:8443}
     ssl-bundle: service-consumer
     timeout: 5s
+    # spring.security.oauth2.client.registration.<id> whose token is sent as Authorization: Bearer
+    oauth2-registration-id: service-producer
 
 management:
   endpoints:

@@ -36,11 +36,29 @@
             <groupId>com.github.ulisesbocchio</groupId>
             <artifactId>jasypt-spring-boot-starter</artifactId>
         </dependency>
+        <!-- OAuth 2.0 resource server: validates Keycloak-issued JWT access tokens -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+        <!-- JwtDecoder on Auth0 java-jwt + jwks-rsa: picks the Keycloak signing key by the token's kid -->
+        <dependency>
+            <groupId>com.org.mtls</groupId>
+            <artifactId>oauth-jwt</artifactId>
+        </dependency>
 
         <!-- Test-only: acts as an mTLS client against the running server -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- FakeIssuer: a stand-in Keycloak (discovery + JWKS) that signs test tokens -->
+        <dependency>
+            <groupId>com.org.mtls</groupId>
+            <artifactId>oauth-jwt</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
             <scope>test</scope>
         </dependency>
         <dependency>

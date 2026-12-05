@@ -7,6 +7,8 @@ import com.org.mtls.producer.filter.ClientCertificateFilter;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -26,11 +28,14 @@ public class GreetingController {
     public Greeting greet(
             @PathVariable String name,
             @RequestParam(defaultValue = "en") String lang,
-            @RequestAttribute(ClientCertificateFilter.CLIENT_CN_ATTRIBUTE) String clientCn) {
+            @RequestAttribute(ClientCertificateFilter.CLIENT_CN_ATTRIBUTE) String clientCn,
+            @AuthenticationPrincipal Jwt token) {
         GreetingTemplate template = repository.findById(lang)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "No greeting template for language '" + lang + "'"));
 
-        return new Greeting(template.template().formatted(name), lang, "service-producer", clientCn, Instant.now());
+        // azp = the OAuth client the token was issued to; callerCn = the certificate on the TLS connection
+        return new Greeting(template.template().formatted(name), lang, "service-producer",
+                clientCn, token.getClaimAsString("azp"), Instant.now());
     }
 }
