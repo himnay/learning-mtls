@@ -188,6 +188,138 @@ sequenceDiagram
     end
 ```
 
+**The steps in detail**
+
+The numbers match the diagram: Mermaid's `autonumber` numbers each arrow, so the grey notes have
+no number of their own.
+
+*① Build time — [`generate-certs.sh`](#certificates) creates the identities (steps 1–10).* Runs
+once, on a developer machine, never in a service.
+
+1. **The CA is born.** `openssl req -x509 -newkey rsa:4096 -days 3650` makes an RSA-4096 key pair
+   and a certificate that the CA signs itself (issuer = subject = `CN=mTLS Demo Root CA`).
+   `ca.key` is the most sensitive file in the project: whoever has it can mint a certificate that
+   both services accept. It stays in `certs/out` and is never copied into a service or committed.
+   `ca.crt` is public: its public key is what everyone later uses to check the CA's signatures.
+2. **The service makes its own key pair.** `openssl req -newkey rsa:2048` generates the
+   `service-consumer` key pair. The private key is the service's real identity; it never goes to
+   the CA or anywhere else, only into the service's own keystore (step 6).
+3. **Certificate Signing Request (CSR).** The CSR holds the name the service wants
+   (`CN=service-consumer, O=com.org`) and its **public** key, and is signed with the service's own
+   private key. That signature proves the requester owns the key in the request. The SANs
+   (`DNS:service-consumer, DNS:localhost, IP:127.0.0.1`) and EKUs come from an extension file
+   the script hands to the CA in step 4 (more in [7.2](#csr-flow)).
+4. **The CA checks and signs.** `openssl x509 -req` checks the CSR's signature, then builds the
+   certificate: subject and public key from the CSR, issuer `CN=mTLS Demo Root CA`, valid 825 days,
+   EKU `serverAuth, clientAuth` (it may act as a TLS server *and* a TLS client), SANs as above.
+   The CA signs the whole thing with `ca.key`. Change one byte afterwards and the signature fails.
+5. **The certificate comes back.** `service-consumer.crt` = identity + public key + CA signature.
+   It contains nothing secret: it is sent in clear in every handshake.
+6. **The keystore is packed.** `openssl pkcs12 -export -name service-consumer -inkey … -in … -certfile ca.crt`
+   puts the private key and the chain `[service-consumer.crt, ca.crt]` (chain length 2) under one
+   alias, a `PrivateKeyEntry`, encrypted with the store password (`changeit` by default,
+   `STORE_PASSWORD` overrides it). The chain travels with the key so the service can send the
+   whole chain in step 17 / 30.
+7. **The truststore is packed.** `keytool -importcert -alias mtls-demo-ca -file ca.crt` puts *only*
+   the CA certificate in, as a `trustedCertEntry`. No private key, no leaf certificate: trusting
+   the CA means trusting every certificate it signs, so one entry is enough.
+8. **Same for the producer.** It repeats steps 2–6 with its own key pair and `CN=service-producer`,
+   and ends with its own `service-producer-keystore.p12`. Both leaves are signed by the **same**
+   CA, which is why each side will accept the other.
+9. **Producer truststore.** The same `ca.crt`, alias `mtls-demo-ca`. Both truststores are
+   identical: `keytool -list` shows the same SHA-256 fingerprint.
+10. **The CA certificate goes to the tools.** curl (`--cacert ca.crt`) and Insomnia
+    (`insomnia-certs/ca.crt`) get the CA certificate so they can check the consumer's server
+    certificate in step 18. Without it you'd need `curl -k`, which turns the check off.
+
+*② Startup — the stores become JSSE managers (steps 11–14).* Spring Boot reads the
+`spring.ssl.bundle` config ([section 12](#spring-ssl-wiring)) when each service starts.
+
+11. **Consumer KeyManager.** The keystore is opened with its password (`KEYSTORE_PASSWORD`,
+    default `changeit`) and becomes an `X509KeyManager`: the component that later answers
+    "which key and chain do I present?" A wrong password stops the service here, not on the first call.
+12. **Consumer TrustManager.** The truststore becomes an `X509TrustManager` whose only trust anchor
+    is the CA's public key. It answers "do I believe this peer's chain?" — used in step 27.
+13. **Producer KeyManager.** Same as 11, for the producer's key and chain.
+14. **Producer TrustManager + `client-auth: need`.** Tomcat gets the TrustManager and the setting
+    `server.ssl.client-auth: need`: a caller without a certificate the TrustManager accepts doesn't
+    complete the handshake at all (no HTTP response, not even a 401).
+
+*③ Consumer API — one-way TLS on `:9443` (steps 15–19).*
+
+15. **ClientHello.** curl or Insomnia opens a TLS connection to `https://localhost:9443` and offers
+    TLS versions, cipher suites and a key share.
+16. **The consumer picks its server identity.** Its KeyManager returns alias `service-consumer`:
+    the same key and certificate it later uses as a *client* towards the producer.
+17. **Certificate + CertificateVerify.** The consumer sends `[service-consumer, CA]` and signs the
+    handshake transcript with its private key. The signature covers this connection's random
+    values, so it can't be replayed on another connection.
+18. **The caller checks the server.** Chain → `ca.crt` (the CA's signature on the leaf is valid),
+    dates valid, SAN contains `localhost` (the host in the URL), CertificateVerify signature valid.
+    `:9443` sends **no** CertificateRequest: callers of the consumer prove themselves with an OAuth
+    token instead of a certificate.
+19. **The consumer API call.** Encrypted inside the TLS connection: `GET /api/v1/hello/himansu?lang=fr`
+    with `Authorization: Bearer <token>` (scope `hello.read`, `aud` service-consumer). The consumer
+    checks the token ([section 20](#oauth2)) and, to answer, calls the producer — steps 20–36.
+
+*④ mTLS handshake — consumer → producer on `:8443` (steps 20–33).* Feign's JDK `HttpClient` uses
+the consumer's SSL bundle. Wire-level details (key exchange, key schedule) are in
+[10.5](#the-mtls-handshake) and [10.6](#key-schedule).
+
+20. **ClientHello + key share.** The consumer offers TLS 1.3 / 1.2, suites and an ephemeral key share.
+21. **ServerHello + key share.** The producer picks TLS 1.3 and a suite and sends its own key share.
+    Both sides now compute the same shared secret, so everything from step 22 on is encrypted —
+    including both certificates, which an observer never sees in TLS 1.3.
+22. **The producer reads its truststore's CA names.** Because of `client-auth: need`, it must ask
+    for a client certificate; the acceptable issuers are the subjects in its truststore:
+    `CN=mTLS Demo Root CA`.
+23. **CertificateRequest.** "Send a certificate issued by one of these CAs." This message is what
+    makes the TLS *mutual*; on `:9443` (step 17) it never appears.
+24. **The producer picks its server identity.** KeyManager → alias `service-producer`.
+25. **Producer Certificate.** `[service-producer, CA]` — public data, proves nothing yet.
+26. **Producer CertificateVerify.** A signature over the transcript (all handshake messages so far)
+    with the producer's private key. Only the real producer can make it. The producer then sends its
+    `Finished` (an HMAC over the transcript); the diagram folds that into the last note of ④.
+27. **The consumer's TrustManager validates the producer's chain** ([7.4](#path-validation)):
+    the leaf's signature checks out with the CA's public key from the truststore; now is within
+    each certificate's validity; EKU includes `serverAuth`; and — hostname verification — the SAN
+    contains `localhost`, the host in `clients.producer.base-url`. Any failure → handshake aborted,
+    Feign throws, the consumer answers `502`.
+28. **Trusted.** The chain ends at `mtls-demo-ca`, a trust anchor. The consumer then checks the
+    CertificateVerify from step 26 with the public key *inside* the producer's certificate. Chain
+    valid + signature valid = "this peer is service-producer and holds its private key". A stolen
+    `service-producer.crt` alone fails here.
+29. **The consumer picks its client identity.** Its KeyManager looks for a key whose chain is issued
+    by one of the CAs from step 23 and finds alias `service-consumer`. If none matched, it would send
+    an empty certificate and the producer would end the handshake.
+30. **Consumer Certificate.** `[service-consumer, CA]`.
+31. **Consumer CertificateVerify.** A transcript signature with the consumer's private key — the
+    proof the producer asked for in step 23. Then the consumer's `Finished`.
+32. **The producer's TrustManager validates the consumer's chain.** Same CA signature and date
+    checks, EKU `clientAuth`. There is **no hostname check** for clients — a client has no URL to
+    match — which is why the CN allow-list in step 34 exists.
+33. **Trusted.** CertificateVerify checks out with the consumer's public key, so the peer holds the
+    `service-consumer` private key. Both `Finished` HMACs verified → no message was altered;
+    HKDF derives the application traffic keys. The handshake is done; HTTP follows.
+
+*⑤ Producer API — HTTP inside the mTLS connection (steps 34–36).*
+
+34. **The producer API call.** `GET /api/v1/greetings/himansu?lang=fr`, AES-GCM-encrypted, with the
+    consumer's own token (`Authorization: Bearer`, scope `greetings.read`, `aud` service-producer,
+    fetched from Keycloak with client credentials and cached). In the producer the checks run in
+    this order:
+    1. TLS already proved *who* the caller is (steps 32–33);
+    2. `ClientCertificateFilter` reads the CN of the verified leaf and checks it is in
+       `mtls.allowed-client-cns` — an unknown CN gets `403` even with a valid token;
+    3. Spring Security checks the token (signature by `kid`, `iss`, `aud`, `exp`, scope);
+    4. the greeting template is read from PostgreSQL.
+35. **The producer answers `200`.** `callerCn` is the CN from the client certificate (proof of
+    step 30–33), `callerClientId` the `azp` of the consumer's token.
+36. **The consumer answers its caller `200`.** It wraps the producer's greeting in `upstream` and
+    adds its own `consumer` name and `callerClientId` (`insomnia-client`, from the token in step 19),
+    over the one-way TLS connection from steps 15–18. The mTLS connection to the producer stays open
+    in the HttpClient's connection pool, so the next call usually skips steps 20–33.
+
 **The APIs in the diagram**
 
 | Service | Endpoint | Transport | Client certificate | Access token | Returns |
