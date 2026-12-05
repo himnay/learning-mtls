@@ -3,6 +3,7 @@
 ## <span style="color:hsl(141,80%,58%)">Table of contents</span>
 
 1. 🎯 [Overview](#overview)
+    - 1.1 [mTLS in one picture — CA, keys, keystores, truststores and the two APIs](#mtls-in-one-picture)
 2. 🧩 [Modules](#modules)
 3. 🏗️ [Maven structure](#maven-structure)
 4. 🔑 [Certificates and generate scripts](#certificates)
@@ -98,6 +99,128 @@ flowchart LR
     C -. "client_credentials<br/>+ JWKS by kid" .-> K
     P -. "JWKS by kid" .-> K
 ```
+
+<a id="mtls-in-one-picture"></a>
+### <span style="color:hsl(200,80%,55%)">1.1 mTLS in one picture — CA, keys, keystores, truststores and the two APIs</span>
+
+One diagram from the CA issuing certificates to a greeting coming back through both APIs. It shows
+what each file holds, when it is read, and which store answers which question during the handshake.
+Sections [7.2](#csr-flow) (CSR), [7.4](#path-validation) (path validation),
+[8.1](#keystore-vs-truststore) (stores) and [10.5](#the-mtls-handshake) (wire-level handshake) zoom
+into the individual steps.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CA as mTLS Demo Root CA<br/>ca.key 🔐 · ca.crt
+    participant U as curl / Insomnia<br/>trusts ca.crt
+    box rgba(80,160,255,0.12) service-consumer
+        participant CKS as consumer keystore.p12<br/>PrivateKeyEntry
+        participant CTS as consumer truststore.p12<br/>trustedCertEntry
+        participant C as service-consumer<br/>:9443 · Feign → JDK HttpClient
+    end
+    box rgba(255,140,80,0.12) service-producer
+        participant P as service-producer<br/>:8443 · Tomcat · client-auth=need
+        participant PTS as producer truststore.p12<br/>trustedCertEntry
+        participant PKS as producer keystore.p12<br/>PrivateKeyEntry
+    end
+
+    rect rgba(160,160,160,0.10)
+    Note over CA,PKS: ① BUILD TIME — generate-certs.sh issues both identities from one CA
+    CA->>CA: openssl req -x509 rsa:4096 → ca.key (private, stays in certs/out) + ca.crt (self-signed, public)
+    C->>C: generate an RSA-2048 key pair — the private key never leaves this service
+    C->>CA: CSR: CN=service-consumer, SAN localhost + 127.0.0.1, public key, signed with its own private key
+    CA->>CA: check the CSR signature, then sign the certificate with ca.key<br/>EKU serverAuth + clientAuth, valid 825 days
+    CA-->>C: service-consumer.crt = identity + public key + CA signature
+    C->>CKS: pkcs12 -export: private key + chain [service-consumer.crt, ca.crt]<br/>alias service-consumer, password changeit
+    CA->>CTS: keytool -importcert ca.crt, alias mtls-demo-ca (certificate only, no key)
+    Note over P,PKS: same steps for service-producer: own key pair → CSR → certificate signed by the same CA
+    P->>PKS: private key + chain [service-producer.crt, ca.crt], alias service-producer
+    CA->>PTS: ca.crt, alias mtls-demo-ca
+    CA->>U: ca.crt (insomnia-certs/ca.crt, curl --cacert)
+    end
+
+    rect rgba(120,200,120,0.10)
+    Note over CA,PKS: ② STARTUP — Spring Boot SSL bundles become JSSE managers
+    C->>CKS: open with the password → KeyManager (private key + chain)
+    C->>CTS: open → TrustManager (trust anchor = the CA's public key)
+    P->>PKS: open → KeyManager
+    P->>PTS: open → TrustManager. client-auth=need: every caller must send a certificate
+    end
+
+    rect rgba(80,160,255,0.08)
+    Note over U,C: ③ CONSUMER API — one-way TLS on :9443
+    U->>C: ClientHello
+    CKS-->>C: KeyManager → alias service-consumer (the same identity serves :9443)
+    C->>U: Certificate [service-consumer, CA] + CertificateVerify (signed with the consumer private key)
+    U->>U: chain ends at ca.crt ✓ · SAN localhost ✓ · signature ✓ (no client certificate: :9443 does not ask)
+    U->>C: 🔒 GET /api/v1/hello/himansu?lang=fr · Authorization: Bearer (scope hello.read)
+    Note over C: token checked (section 20), then the consumer calls the producer
+    end
+
+    rect rgba(255,140,80,0.08)
+    Note over C,PKS: ④ mTLS HANDSHAKE — consumer → producer on :8443
+    C->>P: ClientHello + key share
+    P->>C: ServerHello + key share → shared secret, everything after this is encrypted
+    PTS-->>P: acceptable CA names = CN=mTLS Demo Root CA
+    P->>C: CertificateRequest (send a certificate from one of these CAs)
+    PKS-->>P: KeyManager → alias service-producer
+    P->>C: Certificate [service-producer, CA]
+    P->>C: CertificateVerify: handshake transcript signed with the producer private key
+    C->>CTS: TrustManager: does the chain lead to mtls-demo-ca?<br/>CA signature on the leaf · dates · EKU serverAuth · SAN = localhost
+    CTS-->>C: ✓ trusted
+    Note over C: CertificateVerify checked with the public key inside the producer certificate<br/>→ the peer really holds the producer private key
+    C->>CKS: KeyManager: a certificate issued by an acceptable CA → alias service-consumer
+    C->>P: Certificate [service-consumer, CA]
+    C->>P: CertificateVerify: transcript signed with the consumer private key
+    P->>PTS: TrustManager: does the chain lead to mtls-demo-ca?<br/>CA signature · dates · EKU clientAuth (no hostname check for clients)
+    PTS-->>P: ✓ trusted
+    Note over P: CertificateVerify ✓ → the peer really holds the consumer private key
+    Note over C,P: Finished both ways (HMAC over the transcript) → application traffic keys
+    end
+
+    rect rgba(255,200,80,0.08)
+    Note over U,PKS: ⑤ PRODUCER API — HTTP inside the mTLS connection
+    C->>P: 🔒 GET /api/v1/greetings/himansu?lang=fr · Authorization: Bearer (scope greetings.read)
+    Note over P: ClientCertificateFilter: CN of the verified leaf = service-consumer, allow-listed ✓<br/>then the token check, then PostgreSQL
+    P-->>C: 🔒 200 {"message":"Bonjour, himansu !", "callerCn":"service-consumer", "callerClientId":"service-consumer"}
+    C-->>U: 🔒 200 {"consumer":"service-consumer", "callerClientId":"insomnia-client", "upstream":{…}}
+    end
+```
+
+**The APIs in the diagram**
+
+| Service | Endpoint | Transport | Client certificate | Access token | Returns |
+|---|---|---|---|---|---|
+| service-consumer | `GET /api/v1/hello/{name}?lang={code}` | one-way TLS, `:9443` | not asked for | scope `hello.read` (`aud` service-consumer) | `HelloResponse`: `consumer`, `callerClientId`, `upstream` (the producer's greeting) |
+| service-consumer | `GET /actuator/health`, `/actuator/info`, `/.well-known/oauth-protected-resource` | one-way TLS | not asked for | none | status, build info, RFC 9728 metadata |
+| service-producer | `GET /api/v1/greetings/{name}?lang={code}` | mTLS, `:8443` | required, CN allow-listed | scope `greetings.read` (`aud` service-producer) | `Greeting`: `message`, `language`, `servedBy`, `callerCn`, `callerClientId`, `timestamp` |
+| service-producer | `GET /actuator/health` | mTLS | required, any CN from the CA | none | status |
+| service-producer | `GET /actuator/info` | mTLS | required, CN allow-listed | none | build info |
+
+Seeded languages: `en`, `fr`, `es`, `de`, `hi`; any other `lang` gives `404`. Full status codes are in
+the module READMEs ([consumer](service-consumer/README.md#api), [producer](service-producer/README.md#api)).
+
+**Who holds what**
+
+| File | Contains | Secret? | Read when | Answers |
+|---|---|---|---|---|
+| `ca.key` | CA private key | **yes** — never deployed, never committed | build time only (step ①) | — it *creates* trust by signing certificates |
+| `ca.crt` | CA certificate (public key + name) | no | packed into every truststore, given to curl / Insomnia | — |
+| `*-keystore.p12` | the service's **private key** + its certificate chain | **yes** — whoever has it *is* the service | startup → KeyManager; used in ③ and ④ | "Who am I?" → sends `Certificate`, signs `CertificateVerify` |
+| `truststore.p12` | only `ca.crt` | no, but tampering matters: an added CA is trusted | startup → TrustManager; used in ④ | "Do I believe the peer?" → path validation to `mtls-demo-ca` |
+
+Three things the diagram makes visible:
+
+- **The certificate is public; the private key is the proof.** Sending `Certificate` proves nothing
+  by itself. Only `CertificateVerify` — a signature over this handshake's transcript — shows the peer
+  holds the matching private key, so a copied certificate is useless on its own.
+- **The keystore speaks, the truststore judges.** Each side uses its own keystore to prove itself
+  and its own truststore to check the other. Both truststores hold the same `ca.crt`, so a single CA
+  makes both sides trust each other.
+- **The consumer's keystore has two jobs.** The same `service-consumer` identity is the server
+  certificate on `:9443` (step ③) and the client certificate towards the producer (step ④). Its
+  truststore is only used for the outbound call: `:9443` asks callers for no certificate.
 
 <a id="modules"></a>
 ## <span style="color:hsl(193,80%,58%)">2. 🧩 Modules</span>
