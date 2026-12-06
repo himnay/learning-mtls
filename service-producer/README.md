@@ -60,11 +60,15 @@ caller presents a client certificate that
 1. chains to the demo root CA in its truststore (checked by Tomcat during the TLS handshake), and
 2. carries an allow-listed Common Name — `service-consumer` (checked by a servlet filter).
 
+Each greeting request must also carry a Keycloak access token for `service-producer` (`aud`) with
+scope `greetings.read`, checked by Spring Security ([4.2](#layers-of-checks)).
+
 ```mermaid
 sequenceDiagram
     participant C as service-consumer
     participant T as Tomcat (TLS)
     participant F as ClientCertificateFilter
+    participant S as Spring Security
     participant G as GreetingController
     participant DB as PostgreSQL
 
@@ -74,10 +78,12 @@ sequenceDiagram
     Note over T: chain → truststore?<br/>no → handshake aborted
     T->>F: HTTP request + X509Certificate[]
     Note over F: CN ∈ allowed-client-cns?<br/>no → 403
-    F->>G: GET /api/v1/greetings/{name}?lang=fr
+    F->>S: request + Authorization: Bearer token
+    Note over S: signature by kid, iss, aud, exp?<br/>no → 401 · scope greetings.read? no → 403
+    S->>G: GET /api/v1/greetings/{name}?lang=fr
     G->>DB: SELECT … FROM greeting_template WHERE language_code = 'fr'
     DB-->>G: 'Bonjour, %s !'
-    G-->>C: 200 {message, language, servedBy, callerCn, timestamp}
+    G-->>C: 200 {message, language, servedBy, callerCn, callerClientId, timestamp}
 ```
 
 <a id="features-used"></a>
@@ -135,7 +141,8 @@ identities (test), and rebuilds `truststore.p12`. The script is excluded from th
 What a keystore, truststore, certificate and PKCS#12 are — and how the handshake uses them —
 is explained in [root README — PKI, keystores, TLS handshake](../README.md#pki).
 
-### <span style="color:hsl(80,80%,50%)">4.2 Two layers of checks</span>
+<a id="layers-of-checks"></a>
+### <span style="color:hsl(80,80%,50%)">4.2 Three layers of checks</span>
 
 | Layer | Component | Rejects | Result for caller |
 |---|---|---|---|
@@ -474,9 +481,10 @@ mvn -pl service-producer verify      # needs a Docker daemon (Testcontainers)
 `postgres:19beta3` (Flyway applies V1/V2). It sets `jasypt.encryptor.password` itself, so no env var
 is needed. Keycloak isn't needed either: `FakeIssuer` (test-jar of [`oauth-jwt`](../oauth-jwt/README.md))
 serves a discovery document and a JWKS on a random port, the test points `issuer-uri` at it, and
-signs the tokens. So the real `KidJwtDecoder` fetches keys by `kid` over HTTP. Client identities come from `src/test/resources/ssl`, and the main `truststore.p12`
-doubles as the clients' truststore. Because the class name ends in `Test`, Surefire runs it in the
-`test` phase, so `mvn test` needs Docker as well. It asserts:
+signs the tokens. So the real `KidJwtDecoder` fetches keys by `kid` over HTTP. Client identities
+come from `src/test/resources/ssl`, and the main `truststore.p12` doubles as the clients'
+truststore. Because the class name ends in `Test`, Surefire runs it in the `test` phase, so
+`mvn test` needs Docker as well. It asserts:
 
 | Test | Client identity | Token | Expected |
 |---|---|---|---|
@@ -502,9 +510,11 @@ service-producer
     │   │   ├── ProducerApplication.java
     │   │   ├── config
     │   │   │   ├── MtlsProperties.java           mtls.allowed-client-cns
-│   │   │   └── SecurityConfig.java           OAuth 2.0 resource server, KidJwtDecoder bean
+    │   │   │   └── SecurityConfig.java           OAuth 2.0 resource server, KidJwtDecoder bean
     │   │   ├── controller
     │   │   │   └── GreetingController.java       GET /api/v1/greetings/{name}
+    │   │   ├── dto
+    │   │   │   └── Greeting.java                 response record (callerCn, callerClientId)
     │   │   ├── entites
     │   │   │   └── GreetingTemplate.java         record entity
     │   │   ├── filter
@@ -755,8 +765,9 @@ things, and neither comes from a keystore:
    holds only public CA certificates. The JDK ships one: `$JAVA_HOME/lib/security/cacerts`, a
    password-less PKCS#12 file with 111 public CAs in JDK 27 and no private keys.
 2. **Session keys, to encrypt the traffic.** These are not stored anywhere. Every handshake runs an
-   ephemeral key exchange (X25519, a form of ECDHE). Each side creates a throwaway key pair in memory,
-   they swap the public halves in `ClientHello` and `ServerHello`, and both derive the same secret.
+   ephemeral key exchange (X25519, a form of ECDHE; on JDK 27 the hybrid `X25519MLKEM768`, X25519
+   plus post-quantum ML-KEM-768). Each side creates a throwaway key pair in memory, they swap the
+   public halves in `ClientHello` and `ServerHello`, and both derive the same secret.
    So the client takes part in the encryption without owning any long-term key. A keystore's private
    key only ever *signs* the handshake; it never encrypts the traffic.
 
@@ -904,7 +915,10 @@ spring:
 
 [`SslBundle`][SslBundle]`.createSslContext()` builds the key managers from the keystore and the trust
 managers from the truststore, then calls `SSLContext.init(keyManagers, trustManagers, null)`: the mTLS
-version of the code above. The consumer's `ProducerFeignConfiguration` hands that bundle to the JDK `HttpClient` through `HttpClientSettings.ofSslBundle(...)`. Step by step: the consumer README's [12.4](../service-consumer/README.md#qa-stores-at-startup) and [12.5](../service-consumer/README.md#qa-stores-per-request).
+version of the code above. The consumer's `ProducerFeignConfiguration` hands that bundle to the JDK
+`HttpClient` through `HttpClientSettings.ofSslBundle(...)`. Step by step: the consumer README's
+[12.4](../service-consumer/README.md#qa-stores-at-startup) and
+[12.5](../service-consumer/README.md#qa-stores-per-request).
 
 <a id="qa-shared-truststore"></a>
 ### <span style="color:hsl(120,60%,45%)">13.5 Do two services calling each other over mTLS need to swap truststores, or can they share one?</span>
@@ -921,7 +935,7 @@ services, so both truststores end up with identical contents.
 This repo already works that way:
 
 - Both `truststore.p12` files hold exactly one entry, `mtls-demo-ca` (`CN=mTLS Demo Root CA`), with
-  the same SHA-256 fingerprint (`FB:4D:48:…:9D:AD`). The files differ byte for byte only because
+  the same SHA-256 fingerprint (`86:1A:4B:…:B3:82`). The files differ byte for byte only because
   PKCS#12 uses random salts.
 - A run on JDK 27 with the files swapped still returned `200` with `callerCn: service-consumer`. The
   producer loaded the consumer's truststore, and the consumer loaded the producer's.
@@ -1079,11 +1093,13 @@ Two header styles show up in the wild, and it matters which one a tool expects:
 | Header | Format | Notes |
 |---|---|---|
 | `-----BEGIN PRIVATE KEY-----` | PKCS#8 | Algorithm-agnostic wrapper (RSA, EC, Ed25519 all use it). What `openssl req -newkey` and `genpkey` produce by default on OpenSSL 3.x — confirmed against this repo's exact command above, so this is what `generate-certs.sh` actually writes |
-| `-----BEGIN RSA PRIVATE KEY-----` | PKCS#1 | RSA-only, older format; still produced by `openssl genrsa` and seen in older tooling/exports |
+| `-----BEGIN RSA PRIVATE KEY-----` | PKCS#1 | RSA-only, older format. OpenSSL 1.1's `genrsa` wrote it; OpenSSL 3 writes it only with `-traditional`. Still seen in older tooling and exports |
 | `-----BEGIN ENCRYPTED PRIVATE KEY-----` | PKCS#8, encrypted | The key content is itself encrypted with a passphrase (`-aes256` at generation) |
 
 Converting between them re-wraps the same key, it doesn't create a new one:
-`openssl rsa -in key.pem -out key.pem` → PKCS#1, `openssl pkey -in key.pem -out key.pem` → PKCS#8.
+`openssl rsa -in key.pem -traditional -out key-pkcs1.pem` → PKCS#1,
+`openssl pkey -in key-pkcs1.pem -out key-pkcs8.pem` → PKCS#8. On OpenSSL 3, `openssl rsa` without
+`-traditional` writes PKCS#8.
 
 Once `service-producer.key` is folded into `service-producer-keystore.p12`
 ([4.1](#how-mutual-tls-is-enforced)), this same field structure sits inside the PKCS#12 file's
@@ -1348,29 +1364,29 @@ More on the private key itself: [13.6](#qa-private-key). Signature algorithms in
 
 <!-- Library classes mentioned above, linked to their source at the versions this project builds with. -->
 
-[ConfigurationProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/context/properties/ConfigurationProperties.java
-[DataSourceProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-jdbc/src/main/java/org/springframework/boot/jdbc/autoconfigure/DataSourceProperties.java
+[ConfigurationProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/context/properties/ConfigurationProperties.java
+[DataSourceProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-jdbc/src/main/java/org/springframework/boot/jdbc/autoconfigure/DataSourceProperties.java
 [DecryptionException]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/exception/DecryptionException.java
-[DefaultSslManagerBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslManagerBundle.java
+[DefaultSslManagerBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslManagerBundle.java
 [EnableEncryptablePropertiesBeanFactoryPostProcessor]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/configuration/EnableEncryptablePropertiesBeanFactoryPostProcessor.java
 [EncryptablePropertyDetector]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/EncryptablePropertyDetector.java
 [EncryptablePropertyResolver]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/EncryptablePropertyResolver.java
-[Environment]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-core/src/main/java/org/springframework/core/env/Environment.java
+[Environment]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-core/src/main/java/org/springframework/core/env/Environment.java
 [HttpClient]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.net.http/share/classes/java/net/http/HttpClient.java
-[HttpClientSettings]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/HttpClientSettings.java
+[HttpClientSettings]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/HttpClientSettings.java
 [KeyManagerFactory]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/KeyManagerFactory.java
 [KeyStore]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/java/security/KeyStore.java
 [LdapName]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.naming/share/classes/javax/naming/ldap/LdapName.java
-[PropertySource]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-core/src/main/java/org/springframework/core/env/PropertySource.java
+[PropertySource]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-core/src/main/java/org/springframework/core/env/PropertySource.java
 [RandomIvGenerator]: https://github.com/jasypt/jasypt/blob/jasypt-1.9.3/jasypt/src/main/java/org/jasypt/iv/RandomIvGenerator.java
-[RequiredArgsConstructor]: https://github.com/projectlombok/lombok/blob/v1.18.46/src/core/lombok/RequiredArgsConstructor.java
-[ResourceAccessException]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/client/ResourceAccessException.java
-[RestClient]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/client/RestClient.java
-[Slf4j]: https://github.com/projectlombok/lombok/blob/v1.18.46/src/core/lombok/extern/slf4j/Slf4j.java
-[SslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundle.java
-[SslConnectorCustomizer]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/SslConnectorCustomizer.java
+[RequiredArgsConstructor]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/RequiredArgsConstructor.java
+[ResourceAccessException]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/client/ResourceAccessException.java
+[RestClient]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/client/RestClient.java
+[Slf4j]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/extern/slf4j/Slf4j.java
+[SslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundle.java
+[SslConnectorCustomizer]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/SslConnectorCustomizer.java
 [SSLContext]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLContext.java
 [SSLHandshakeException]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLHandshakeException.java
 [StringEncryptor]: https://github.com/jasypt/jasypt/blob/jasypt-1.9.3/jasypt/src/main/java/org/jasypt/encryption/StringEncryptor.java
 [TrustManagerFactory]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/TrustManagerFactory.java
-[Value]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-beans/src/main/java/org/springframework/beans/factory/annotation/Value.java
+[Value]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-beans/src/main/java/org/springframework/beans/factory/annotation/Value.java

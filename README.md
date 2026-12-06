@@ -372,7 +372,7 @@ Three things the diagram makes visible:
 
 ```
 org.springframework.boot:spring-boot-starter-parent:4.1.2
-└── com.org.llm:super-pom:1.2.0           (Java 27, learning-bom, build-info, git-commit-id, enforcer, Surefire/Failsafe, profiles)
+└── com.org.llm:super-pom:1.2.2           (Java 27, learning-bom, build-info, git-commit-id, enforcer, Surefire/Failsafe, profiles)
     └── com.org.mtls:learning-mtls        (this aggregator — shared deps: webmvc, actuator, Lombok, DevTools, webmvc-test;
         │                                  manages jasypt-spring-boot-starter 4.0.4, java-jwt 4.6.2, jwks-rsa 0.24.2, oauth-jwt)
         ├── oauth-jwt                     (plain jar + test-jar with FakeIssuer; built first)
@@ -383,7 +383,7 @@ org.springframework.boot:spring-boot-starter-parent:4.1.2
 `super-pom` is **not on Maven Central**. The aggregator declares it with an empty `<relativePath/>`,
 so it must already be in your local repository (`mvn install` it from its own project). Its enforcer
 requires Java 27+ and Maven 3.9+, and `maven.compiler.release` is 27, so the build needs **JDK 27 or
-newer**. `learning-bom` also imports Spring Cloud 2025.1.3, which declares Boot 4.0.x and 4.1.x
+newer**. `learning-bom` also imports Spring Cloud 2025.1.4, which declares Boot 4.0.x and 4.1.x
 compatible. The consumer's OpenFeign and Feign versions come from there.
 
 <a id="certificates"></a>
@@ -444,7 +444,7 @@ Things worth knowing before you run them:
 | **Client authentication** | Producer knows it's really the consumer | `client-auth: need` + consumer cert + `CertificateVerify` |
 | **Authorization** | Authenticated caller is *allowed* to call this API | `ClientCertificateFilter` CN allow-list, then an OAuth 2.0 scope (`greetings.read` / `hello.read`) in a Keycloak access token |
 | **Client identity per request** | The service knows which OAuth client is calling, independent of the connection | JWT `azp`, signature checked with the JWKS key named by `kid` ([20.6](#oauth2-kid)) |
-| **Forward secrecy** | Stolen long-term key can't decrypt past traffic | Ephemeral ECDHE (X25519) key exchange |
+| **Forward secrecy** | Stolen long-term key can't decrypt past traffic | Ephemeral ECDHE key exchange: X25519, combined with post-quantum ML-KEM-768 (`X25519MLKEM768`) on JDK 27 |
 | **Secrets at rest** | DB password not readable from config | Jasypt `ENC(...)` (PBKDF2 + AES-256-CBC) |
 
 ```mermaid
@@ -726,7 +726,7 @@ Weak randomness breaks everything above it.
 
 ```mermaid
 flowchart TB
-    ROOT["🏛️ mTLS Demo Root CA<br/>self-signed · RSA-4096 · CA:TRUE<br/>SHA-256 fp FB:4D:48:…:9D:AD"]
+    ROOT["🏛️ mTLS Demo Root CA<br/>self-signed · RSA-4096 · CA:TRUE<br/>SHA-256 fp 86:1A:4B:…:B3:82"]
     ROOT -- "signs" --> PROD["service-producer<br/>CA:FALSE · serverAuth, clientAuth"]
     ROOT -- "signs" --> CONS["service-consumer<br/>CA:FALSE · serverAuth, clientAuth"]
     ROOT -- "signs" --> UNK["service-unknown<br/>CA:FALSE · (negative test)"]
@@ -793,17 +793,17 @@ When the producer sends a public key and signs `CertificateVerify` with the matc
 the consumer learns only that *whoever is at the other end holds the private key for this public
 key*. Not **who** that is. Anyone can generate a key pair in a second and sign valid messages with it.
 
-Without certificates, a man in the middle just sends his own key:
+Without certificates, an attacker in the middle just sends their own key:
 
 ```
 consumer ──► attacker ──► producer
-             "I'm service-producer, here is my public key"  (his own)
+             "I'm service-producer, here is my public key"  (their own)
 ```
 
-The math checks out, the consumer is talking to the attacker, and he reads everything, the token
+The math checks out, the consumer is talking to the attacker, and they read everything, the token
 included.
 
-A certificate is a statement signed by a CA you already trust: **"public key `a380…` belongs to
+A certificate is a statement signed by a CA you already trust: **"this public key belongs to
 `CN=service-producer`, valid from–to, for these purposes."** The consumer then checks two things:
 
 | Check | Proves | Needs |
@@ -811,8 +811,8 @@ A certificate is a statement signed by a CA you already trust: **"public key `a3
 | Chain leads to `ca.crt` in my truststore | this public key belongs to `service-producer` (the CA vouches for it) | **certificate** |
 | `CertificateVerify` checks out with that public key | the peer holds that key, now, in this handshake | **key pair** |
 
-The attacker fails one of them either way: his own key has no certificate from your CA naming it
-`service-producer`, and with the real producer certificate he lacks the private key.
+The attacker fails one of them either way: their own key has no certificate from your CA naming it
+`service-producer`, and with the real producer certificate they lack the private key.
 
 What a certificate carries besides the key:
 
@@ -852,7 +852,7 @@ sequenceDiagram
     S->>S: openssl req -newkey rsa:2048 → service-producer.key (private)
     S->>S: build CSR: public key + subject CN=service-producer
     S->>S: sign CSR with own private key (proof of possession)
-    S->>CA: service-producer.csr (PKCS#10)
+    S->>CA: service-producer.csr (PKCS#35;10)
     CA->>CA: verify CSR signature
     CA->>CA: add issuer, serial, validity, extensions (SAN, EKU, keyUsage, basicConstraints)
     CA->>CA: sign TBSCertificate with ca.key (SHA-256 + RSA)
@@ -911,8 +911,18 @@ So: **key → CSR → CA signs → certificate → keystore (key + certificate) 
 
 **Q: What are `certs/out/service-consumer.crt` and `service-consumer.key`?**
 
-**A:** The two halves of the consumer's identity as PEM text files, the readable copies of what's
-inside `service-consumer-keystore.p12`.
+**A:** The two halves of a `CN=service-consumer` identity as PEM text files: the certificate and its
+private key. Both `generate-certs.sh` scripts write them, so the copy in `certs/out` comes from
+whichever ran last:
+
+- the consumer's script writes the identity in its main keystore,
+  `service-consumer/src/main/resources/ssl/service-consumer-keystore.p12`;
+- the producer's script writes the identity in its *test* keystore,
+  `service-producer/src/test/resources/ssl/service-consumer-keystore.p12`, which
+  `MtlsIntegrationTest` uses.
+
+Both are `CN=service-consumer` certificates from the same CA, so either works with curl.
+[Quick start](#quick-start) step 3 extracts the main keystore's identity.
 
 **`service-consumer.crt` — the certificate (public):**
 
@@ -965,7 +975,7 @@ X.509 certificate.
 Certificate
 ├── TBSCertificate ("to be signed")
 │   ├── Version                3 (v3)
-│   ├── Serial number          53:10:A2:58:…            unique per CA
+│   ├── Serial number          02:C3:41:E1:…            unique per CA
 │   ├── Signature algorithm    sha256WithRSAEncryption
 │   ├── Issuer                 CN=mTLS Demo Root CA, O=com.org
 │   ├── Validity               notBefore … notAfter      825 days
@@ -1159,7 +1169,7 @@ they hold is different.
    under them differ.
 2. **Part of the data really is identical.** The keystore lists two certificates, and the second one
    (`Certificate[2]`) is the CA. That's the same certificate as the truststore's only entry, with the
-   same SHA-256 (`FB:4D:48:…:9D:AD`).
+   same SHA-256 (`86:1A:4B:…:B3:82`).
 3. **In `application.yml`, the `keystore:` and `truststore:` blocks have the same fields**
    (`location`, `password`, `type`). Spring Boot uses one class for both, so the block a file sits in
    decides whether it acts as a keystore or a truststore.
@@ -1192,7 +1202,7 @@ keytool -importcert -noprompt -alias mtls-demo-ca -file ca-from-keystore.crt \
   -keystore my-truststore.p12 -storetype PKCS12 -storepass changeit
 ```
 
-The result has the same CA fingerprint (`FB:4D:48:…:9D:AD`) as the committed `truststore.p12`. This
+The result has the same CA fingerprint (`86:1A:4B:…:B3:82`) as the committed `truststore.p12`. This
 only works because both services share one CA. A truststore must hold the **peer's** CA, and your
 keystore only contains your own.
 
@@ -1281,6 +1291,14 @@ client's stack and back up the server's. The numbers come from a live run: curl 
 the same TLS stack as Insomnia) against the producer on JDK 25, traced as in
 [14.1](#tls-handshake-trace).
 
+> **Two things have changed since that run.** It predates OAuth, so the request carries no
+> `Authorization` header: today the producer answers it with `401`, and a bearer token adds about
+> 0.9 KB (an `insomnia-client` token is about 900 characters). The producer also ran on a JDK 25
+> update from before October 2026, so the key exchange is plain `x25519`. JDK 27, which this
+> project runs on now, and JDK 25.0.5 (the October 2026 update) and later negotiate the hybrid
+> `X25519MLKEM768`, which makes the ServerHello about 1.2 KB instead of 122 bytes. The other
+> numbers are from that run.
+
 <p align="center">
   <img src="docs/images/tcp-ip-model.png" width="720" alt="TCP/IP model infographic: application, transport, internet and network interface layers, each with its PDU (data, segment, packet, frame and bits), the devices that work at it, and example protocols">
   <br><sub>Infographic: <i>reallabworkbook.com</i>. One correction: BGP is not a transport protocol. It is an
@@ -1364,9 +1382,10 @@ What TLS changes, and what it doesn't:
   wants. Curl sends it for `localhost` but never for an IP address, so the `127.0.0.1` calls carry
   none. The producer has one certificate and ignores it (`no server name matchers` in the trace).
 - **The ClientHello is 1,564 bytes** mostly because OpenSSL 3.5 also sends a post-quantum hybrid
-  key share (`X25519MLKEM768`, group 4588). JDK 25 doesn't support it, so the producer picks
-  `x25519`. JDK 27, which this project now runs on, does: against a JDK 27 producer the same
-  handshake negotiates `X25519MLKEM768` (see [10.4](#negotiated-parameters)).
+  key share (`X25519MLKEM768`, group 4588). The JDK 25 update the producer ran on didn't support
+  it, so the producer picked `x25519`. JDK 27, which this project now runs on, does, and so does
+  JDK 25.0.5 and later: against either, the same handshake negotiates `X25519MLKEM768` (see
+  [10.4](#negotiated-parameters)).
 - **After the ServerHello, records are disguised.** Every encrypted record says
   `application_data` and TLS 1.2 in its header; the real type is inside. That's why the trace
   shows the client's certificate as `READ: TLSv1.2 application_data, length = 2576`.
@@ -1467,7 +1486,7 @@ sequenceDiagram
     rect rgba(255,170,60,0.15)
     Note over C,P: 4 · Application — TLS 1.3 handshake
     C->>P: ClientHello (1,564 B · SNI localhost · key shares)
-    P->>C: ServerHello (122 B)
+    P->>C: ServerHello (122 B · x25519, about 1.2 KB with X25519MLKEM768)
     P->>C: {EncryptedExtensions, CertificateRequest, Certificate, CertificateVerify, Finished} (3,030 B)
     C->>P: {Certificate, CertificateVerify, Finished} (2,559 + 264 + 52 B)
     P->>C: {NewSessionTicket} (2,480 B)
@@ -1499,7 +1518,7 @@ sequenceDiagram
 * TLSv1.3 (IN), TLS handshake, Request CERT (13):          ← the producer asks for a client cert
 * TLSv1.3 (OUT), TLS handshake, Certificate (11):
 } [2559 bytes data]                                        ← our client certificate chain
-* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / x25519 / RSASSA-PSS
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / x25519 / RSASSA-PSS  ← JDK 27 producer: X25519MLKEM768
 * ALPN: server did not agree on a protocol. Uses default.  ← so HTTP/1.1
 *   subjectAltName: "localhost" matches cert's "localhost" ← host name checked against the SAN
 * Established connection to localhost (::1 port 8443) from ::1 port 43364
@@ -1549,7 +1568,7 @@ none of those 110.
 
 | Layer | An on-path observer sees | Typical failure → error | Look with |
 |---|---|---|---|
-| 4 Application — HTTP | Nothing: method, path, headers and body are encrypted | `403` (CN not allow-listed), `404`, `502` from the consumer | `curl -v` (`>` and `<` lines), service logs |
+| 4 Application — HTTP | Nothing: method, path, headers and body are encrypted | `401` (no or invalid token), `403` (CN not allow-listed, or scope missing), `404`, `502` from the consumer | `curl -v` (`>` and `<` lines), service logs |
 | 4 Application — TLS | The whole ClientHello (SNI, offered cipher suites, ALPN), then only record types and sizes. TLS 1.2 would also show both certificates | Untrusted server certificate or name not in the SAN → curl `60`; no client certificate → alert `certificate_required`, curl `56`; wrong `.p12` passphrase → curl `58` | `openssl s_client` ([14](#inspecting-the-material)), `-Ptls-debug` ([14.1](#tls-handshake-trace)), Insomnia's Timeline ([19.5](#insomnia-troubleshooting)) |
 | 3 Transport — TCP | Ports, sequence numbers, timing, sizes | Nothing listening on the port: the kernel answers `SYN` with `RST`, so `Connection refused` (curl `7`). A firewall drops the `SYN`: timeout (curl `28`) | `ss -ltnp 'sport = :8443'`, `ss -tn` |
 | 2 Internet — IP | Source and destination addresses | `Network is unreachable`, `No route to host` (curl `7`) | `ip addr`, `ip route get 127.0.0.1`, `ping` |
@@ -1621,7 +1640,11 @@ TLS 1.2:   ECDHE - RSA - AES256-GCM - SHA384
 <a id="negotiated-parameters"></a>
 ### <span style="color:hsl(165,80%,45%)">10.4 What this project actually negotiates</span>
 
-Verified with `openssl s_client` (OpenSSL 3.5) and `-Djavax.net.debug=ssl:handshake` on the consumer, both services on JDK 27. JDK 25 and 26 give the same results except the key exchange group: they don't implement the post-quantum hybrid `X25519MLKEM768`, so both columns negotiate plain `x25519` there.
+Verified with `openssl s_client` (OpenSSL 3.5) and `-Djavax.net.debug=ssl:handshake` on the
+consumer, both services on JDK 27. JDK 26, and JDK 25 before its October 2026 update, give the same
+results except the key exchange group: they don't implement the post-quantum hybrid
+`X25519MLKEM768`, so both columns negotiate plain `x25519` there. JDK 25.0.5 and later have it and
+negotiate `X25519MLKEM768` like JDK 27 (checked on 25.0.5.1).
 
 | Parameter | Consumer (JDK) → Producer | `openssl s_client` → Producer | `-tls1_2` forced |
 |---|---|---|---|
@@ -1715,13 +1738,15 @@ that produced them — altering any message changes all keys.
 ## <span style="color:hsl(120,60%,45%)">11. 🧷 Authentication vs authorization</span>
 
 mTLS answers **"who are you?"** (authentication). It does **not** answer **"may you do this?"**
-(authorization). Any cert signed by the CA passes TLS, so the producer adds a second gate.
+(authorization). Any cert signed by the CA passes TLS, so the producer adds two more gates: a CN
+allow-list and an OAuth 2.0 token.
 
 ```mermaid
 sequenceDiagram
     participant X as Caller
     participant T as Tomcat TLS (L4)
     participant F as ClientCertificateFilter (L7)
+    participant S as Spring Security (L7, token)
     participant G as GreetingController
 
     alt no cert / untrusted CA / expired
@@ -1731,10 +1756,16 @@ sequenceDiagram
         X->>T: handshake ✓
         T->>F: request + X509Certificate[]
         F-->>X: ❌ 403 Forbidden
-    else trusted cert, CN = service-consumer
+    else CN = service-consumer, token missing, invalid or without the scope
         X->>T: handshake ✓
         T->>F: request + X509Certificate[]
-        F->>G: ✓ attribute mtls.client.cn = service-consumer
+        F->>S: ✓ CN allow-listed
+        S-->>X: ❌ 401 (token missing or invalid) or 403 (scope greetings.read missing)
+    else CN = service-consumer, valid token with scope greetings.read
+        X->>T: handshake ✓
+        T->>F: request + X509Certificate[]
+        F->>S: ✓ attribute mtls.client.cn = service-consumer
+        S->>G: ✓ token valid, scope greetings.read
         G-->>X: ✅ 200 greeting from DB
     end
 ```
@@ -1955,13 +1986,13 @@ In an IDE, add `-Djavax.net.debug=ssl:handshake` to the run configuration's VM o
 | Full trace (`-Ptls-debug`) | JVM `-Djavax.net.debug=ssl:handshake` | Every handshake message with all its fields, on stderr (not through Logback). About 850 lines per new connection, plus about 5,000 at startup |
 
 A successful mTLS call to the producer (from Insomnia or curl), reduced to the message headlines
-(JDK 25):
+(recorded on a JDK 25 update from before October 2026):
 
 ```
 Consuming ClientHello handshake message             ← cipher suites and groups the client offers
 Negotiated protocol version: TLSv1.3
 use cipher suite TLS_AES_256_GCM_SHA384
-Produced ServerHello handshake message              ← key_share: x25519
+Produced ServerHello handshake message              ← key_share: x25519 (JDK 27: X25519MLKEM768)
 Produced EncryptedExtensions message
 Produced CertificateRequest message                 ← client-auth: need
 Produced server Certificate message
@@ -2042,6 +2073,7 @@ Reading the trace:
 | **KDF** | Key Derivation Function |
 | **Keycloak / realm** | Open-source identity and access management server / an isolated set of clients, users and keys in it |
 | **kid** | Key ID in a JWT header; names the JWKS key that verifies the signature |
+| **ML-KEM** | Module-Lattice Key Encapsulation Mechanism (FIPS 203), post-quantum. `X25519MLKEM768` pairs ML-KEM-768 with X25519, so the TLS keys stay safe if either one holds |
 | **mTLS** | Mutual TLS — both client and server present certificates |
 | **Nonce** | Number used once — must never repeat under the same key |
 | **OAuth 2.0** | Authorization framework: clients get access tokens from an authorization server and send them to resource servers |
@@ -2072,7 +2104,7 @@ Reading the trace:
 |---|---|
 | JDK 27+ | `maven.compiler.release` is 27 (from super-pom) |
 | Maven 3.9+ | Enforced by super-pom |
-| `com.org.llm:super-pom:1.2.0` in `~/.m2` | Parent POM; not on Maven Central (section 3) |
+| `com.org.llm:super-pom:1.2.2` in `~/.m2` | Parent POM; not on Maven Central (section 3) |
 | Docker | PostgreSQL and Keycloak via `docker compose`; Testcontainers during the build's tests |
 | `curl`, `jq`, OpenSSL, `keytool` (ships with the JDK) | Calling the services; reading token responses; PEM extraction; cert scripts |
 
@@ -2190,7 +2222,7 @@ no private key.
 5. Test it: start the consumer and send **GET — Consumer Health**. You should get `200`.
 
 Check that the file matches the CA in the committed truststores. The two SHA-256 fingerprints must
-be identical (`FB:4D:48:…:9D:AD` for the committed demo CA):
+be identical (`86:1A:4B:…:B3:82` for the committed demo CA):
 
 ```bash
 openssl x509 -in insomnia-certs/ca.crt -noout -fingerprint -sha256
@@ -2208,8 +2240,8 @@ keytool -exportcert -rfc -alias mtls-demo-ca -storepass changeit \
 ```
 
 The CA certificate alone is enough for the *service-consumer* folder: `:9443` doesn't ask for a
-client certificate. **The producer on `:8443` also needs 18.3.** With only the CA certificate,
-producer requests fail with `Failure when receiving data from the peer`.
+client certificate. **The producer on `:8443` also needs [19.3](#insomnia-client-certificates).**
+With only the CA certificate, producer requests fail with `Failure when receiving data from the peer`.
 
 <a id="insomnia-client-certificates"></a>
 ### <span style="color:hsl(300,70%,60%)">19.3 Add the client certificates — required for producer calls</span>
@@ -2483,7 +2515,7 @@ flowchart TD
 | Concern | How it is handled |
 |---|---|
 | Key rotation | Keycloak adds a key with a new `kid`. The first token signed with it misses the cache, and jwks-rsa downloads the JWKS again |
-| Made-up `kid`s | Each cache miss costs a download, so jwks-rsa's bucket allows 10 per minute. After that, unknown `kid`s fail fast without contacting Keycloak (`unknownKidsDoNotHammerTheJwksEndpoint`: 30 forged kids, at most 4 downloads) |
+| Made-up `kid`s | Each cache miss costs a download, so jwks-rsa's bucket allows 10 per minute. After that, unknown `kid`s fail fast without contacting Keycloak (`unknownKidsDoNotHammerTheJwksEndpoint` lowers the limit to 3 a minute: 30 forged `kid`s cause at most 4 downloads) |
 | Algorithm confusion | The algorithm is picked from the **key**, not just the header. `alg: none` and an HS256 token "signed" with the RSA public key are refused before any verification |
 | Encryption key | Keycloak's `use: enc` key (RSA-OAEP) is never accepted for signatures |
 | Keycloak down | Downloading discovery or the JWKS fails with a plain `JwtException`, not `BadJwtException`. Spring answers `500`: a server problem, not a bad token. Keys already cached keep working |
@@ -2505,7 +2537,7 @@ with**:
 
 1. `kid: abc123` → the decoder finds Keycloak's real RSA **public** key in the JWKS.
 2. It checks the signature with that key.
-3. The attacker signed with **his own** private key; only a signature made with Keycloak's private
+3. The attacker signed with **their own** private key; only a signature made with Keycloak's private
    key verifies → `The Token's Signature resulted invalid` → `401`.
 
 Tampering is the same: change `scope` or `aud` in a real token's payload and the `kid` is still
@@ -2679,13 +2711,13 @@ and for ids such as `insomniaClientUuid` and `newUserId`. One request also shows
 [CertificateExpiredException]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/java/security/cert/CertificateExpiredException.java
 [Client]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/Client.java
 [EncryptionOperationNotPossibleException]: https://github.com/jasypt/jasypt/blob/jasypt-1.9.3/jasypt/src/main/java/org/jasypt/exceptions/EncryptionOperationNotPossibleException.java
-[FeignClient]: https://github.com/spring-cloud/spring-cloud-openfeign/blob/v5.0.3/spring-cloud-openfeign-core/src/main/java/org/springframework/cloud/openfeign/FeignClient.java
-[Http11Processor]: https://github.com/apache/tomcat/blob/11.0.24/java/org/apache/coyote/http11/Http11Processor.java
+[FeignClient]: https://github.com/spring-cloud/spring-cloud-openfeign/blob/v5.0.4/spring-cloud-openfeign-core/src/main/java/org/springframework/cloud/openfeign/FeignClient.java
+[Http11Processor]: https://github.com/apache/tomcat/blob/11.0.27/java/org/apache/coyote/http11/Http11Processor.java
 [HttpClient]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.net.http/share/classes/java/net/http/HttpClient.java
 [KeyManager]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/KeyManager.java
 [LdapName]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.naming/share/classes/javax/naming/ldap/LdapName.java
-[NioEndpoint]: https://github.com/apache/tomcat/blob/11.0.24/java/org/apache/tomcat/util/net/NioEndpoint.java
-[SecureNioChannel]: https://github.com/apache/tomcat/blob/11.0.24/java/org/apache/tomcat/util/net/SecureNioChannel.java
+[NioEndpoint]: https://github.com/apache/tomcat/blob/11.0.27/java/org/apache/tomcat/util/net/NioEndpoint.java
+[SecureNioChannel]: https://github.com/apache/tomcat/blob/11.0.27/java/org/apache/tomcat/util/net/SecureNioChannel.java
 [SecureRandom]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/java/security/SecureRandom.java
 [SSLContext]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLContext.java
 [SSLEngine]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLEngine.java
