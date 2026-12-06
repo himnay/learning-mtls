@@ -474,7 +474,7 @@ flowchart LR
 | Unknown client calling producer | Anyone can call the API | `client-auth: need` | Handshake fails (no/untrusted cert) |
 | Valid-but-wrong service calling producer | — | CN allow-list | `403 Forbidden` |
 | Client certificate stolen, no token | — | Bearer token also required | `401 Unauthorized` |
-| Forged or tampered access token | — | Signature checked with the JWKS key its `kid` names; `alg` must fit the key | `401 invalid_token` |
+| Forged or tampered access token | — | Signature checked with the JWKS key its `kid` names; `alg` must fit the key. Copying a real `kid` doesn't help: the `kid` is public and only picks the public key; a matching signature needs Keycloak's private key | `401 invalid_token` |
 | Token for another API replayed here | — | `aud` must name this service | `401 The aud claim is not valid` |
 | Replay / reorder of records | — | TLS sequence numbers inside AEAD nonce | Records rejected, connection closed |
 | Private key stolen later | Past traffic decryptable (static RSA) | ECDHE forward secrecy | Past sessions stay secret |
