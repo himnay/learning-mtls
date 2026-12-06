@@ -740,6 +740,108 @@ consumer cert is trusted. `service-unknown` is equally trusted at the TLS layer;
 allow-list (section 11) stops it. (The fingerprint above belongs to the committed demo CA; it
 changes whenever the CA is regenerated.)
 
+#### Q&A — Is my CA self-signed? Am I acting as a CA?
+
+**Q: `ca.crt` and `ca.key` are self-signed. So am I actually acting as a CA?**
+
+**A:** Yes. `generate-certs.sh` makes you a **private root CA**:
+
+```
+subject = CN=mTLS Demo Root CA, O=com.org
+issuer  = CN=mTLS Demo Root CA, O=com.org   ← same name: it signed itself
+Basic Constraints: critical, CA:TRUE        ← allowed to sign other certificates
+Key Usage: Certificate Sign, CRL Sign       ← that is all this key may do
+openssl verify -CAfile ca.crt ca.crt → OK   ← its signature checks out with its own public key
+```
+
+**Every root CA is self-signed**, the public ones too (Let's Encrypt's `ISRG Root X1`, DigiCert's
+roots). Nobody sits above a root. The difference is **who has the root certificate in their
+truststore**:
+
+| | `mTLS Demo Root CA` | Public CA (Let's Encrypt, DigiCert) |
+|---|---|---|
+| Root certificate | self-signed | self-signed |
+| Trusted by | only where you copied `ca.crt`: two truststores, curl `--cacert`, Insomnia | every OS, browser and JDK `cacerts`, by default |
+| How it got trusted | you put it there | yearly audits (WebTrust), CA/Browser Forum rules, browser root programs |
+| Signs for | anything you want | only names whose owner proves control (ACME challenges) |
+| Fits | internal service-to-service mTLS | public websites |
+
+That's why a browser warns on `https://localhost:9443` while the producer accepts the consumer:
+the browser doesn't have your `ca.crt`, the producer's truststore does.
+
+"Self-signed certificate" and "private CA" are different setups:
+
+- **Self-signed leaf:** each service signs its own certificate, so every peer must trust every
+  certificate one by one. A new service means updating every truststore.
+- **Private CA (this project):** only the root is self-signed. The leaves are signed **by the CA**
+  (issuer `mTLS Demo Root CA`, `CA:FALSE`, so a service can't sign for others). Each truststore
+  holds one entry, `ca.crt`. A third service only needs a certificate signed by the CA; no
+  truststore changes.
+
+A production private CA adds an offline root plus an intermediate, revocation or short-lived
+certificates, tooling (Vault PKI, AWS Private CA, `step-ca`, cert-manager) and an issuing policy
+(SPIFFE/SPIRE). The power of a CA is its private key: whoever holds `ca.key` can mint certificates
+both services trust, so it never goes into a service or into git.
+
+#### Q&A — If a key pair is enough for RSA, why do we need a certificate?
+
+**Q: If the public and private key are enough to do RSA, why do we need a certificate?**
+
+**A:** Keys do the crypto. The certificate answers a different question: **whose key is this?**
+
+When the producer sends a public key and signs `CertificateVerify` with the matching private key,
+the consumer learns only that *whoever is at the other end holds the private key for this public
+key*. Not **who** that is. Anyone can generate a key pair in a second and sign valid messages with it.
+
+Without certificates, a man in the middle just sends his own key:
+
+```
+consumer ──► attacker ──► producer
+             "I'm service-producer, here is my public key"  (his own)
+```
+
+The math checks out, the consumer is talking to the attacker, and he reads everything, the token
+included.
+
+A certificate is a statement signed by a CA you already trust: **"public key `a380…` belongs to
+`CN=service-producer`, valid from–to, for these purposes."** The consumer then checks two things:
+
+| Check | Proves | Needs |
+|---|---|---|
+| Chain leads to `ca.crt` in my truststore | this public key belongs to `service-producer` (the CA vouches for it) | **certificate** |
+| `CertificateVerify` checks out with that public key | the peer holds that key, now, in this handshake | **key pair** |
+
+The attacker fails one of them either way: his own key has no certificate from your CA naming it
+`service-producer`, and with the real producer certificate he lacks the private key.
+
+What a certificate carries besides the key:
+
+| Field | Why the bare key can't do it |
+|---|---|
+| Subject / SAN (`CN=service-producer`, `localhost`) | links the key to a name; hostname verification and the CN allow-list depend on it |
+| Issuer + CA signature | someone you trust vouches for that link |
+| Validity (`notBefore` / `notAfter`) | a stolen key stops working eventually |
+| Key Usage / EKU (`serverAuth`, `clientAuth`, `CA:FALSE`) | limits what the key may do; a leaf can't act as a CA |
+| Serial number | revocation (CRL / OCSP) |
+
+Scale is the other reason. Without certificates every service would have to hold every other
+service's public key ahead of time: N services means N² entries, and every key rotation means
+updating everyone. With a CA each truststore holds **one** entry.
+
+You *can* skip certificates if keys arrive some other trusted way:
+
+- **SSH `known_hosts`:** trust the key on first connect and remember it. No CA by default, so the
+  first connection could already be the attacker.
+- **Pinning / raw public keys** (RFC 7250): you configure the exact key. Fine for one or two peers,
+  painful to rotate.
+- **This project's JWT validation:** the JWKS has bare keys (`n`, `e`) and no certificate is used.
+  Trust comes from **where** the keys come from, the configured `issuer-uri`. Here that URL is
+  plain `http://localhost:8180`, so an attacker on the network could swap the JWKS. In production
+  serve it over HTTPS, and a certificate protects the key download after all.
+
+**In short:** RSA proves *possession* of a key; the certificate proves *identity*, that the key
+belongs to the name you meant to talk to. mTLS needs both.
+
 <a id="csr-flow"></a>
 ### <span style="color:hsl(80,80%,50%)">7.2 How a certificate is issued (CSR flow)</span>
 
@@ -759,6 +861,95 @@ sequenceDiagram
 ```
 
 The private key **never leaves** the applicant — the CA only sees the public key in the CSR.
+
+#### Q&A — Does the CSR come first?
+
+**Q: So first is the CSR, then you create the certificate and the keys?**
+
+**A:** The **key pair comes first**, then the CSR, then the certificate. A CSR can't exist without a
+key: it carries the public key and is signed with the private key. The steps in
+`service-consumer/src/main/resources/ssl/generate-certs.sh`:
+
+```
+0. CA (only once, if certs/out has no ca.key)
+   openssl req -x509 -newkey rsa:4096 …        → ca.key + ca.crt (self-signed)
+
+1. KEY PAIR + 2. CSR  (one command does both)
+   openssl req -newkey rsa:2048 -nodes \
+     -keyout service-consumer.key \             ← 1. new private key (public key is derivable from it)
+     -out    service-consumer.csr \             ← 2. CSR: name + public key, signed with that private key
+     -subj "/CN=service-consumer/O=com.org"
+
+3. CA SIGNS → CERTIFICATE
+   openssl x509 -req -in service-consumer.csr \
+     -CA ca.crt -CAkey ca.key \                 ← the CA's private key signs
+     -extfile service-consumer.ext \            ← SAN, EKU, CA:FALSE added here
+     -out service-consumer.crt                  ← 3. certificate
+
+4. KEYSTORE    openssl pkcs12 -export -inkey service-consumer.key -in service-consumer.crt -certfile ca.crt
+5. TRUSTSTORE  keytool -importcert -file ca.crt
+cleanup: rm service-consumer.csr
+```
+
+| File | Made by | With | Contains |
+|---|---|---|---|
+| `service-consumer.key` | **the service** (step 1) | random numbers | private key |
+| `service-consumer.csr` | **the service** (step 2) | its own private key signs it | "I am CN=service-consumer, here is my public key" — a request only |
+| `service-consumer.crt` | **the CA** (step 3) | `ca.key` signs it | same name and public key + SAN/EKU + issuer + validity + CA signature |
+
+- **The CA never creates or sees the service's private key.** It gets the CSR and returns a
+  certificate. This demo's script plays both roles on one machine; in real life the service
+  generates its key locally and sends only the CSR to the CA.
+- **The certificate holds the same public key as the CSR**; the CA adds its data and signature.
+- **The CSR is temporary.** Renewal means a new CSR, usually with a new key.
+- **The CA itself skips the CSR:** `-x509` generates the key and signs its own certificate in one
+  step — that's what "self-signed" means.
+
+So: **key → CSR → CA signs → certificate → keystore (key + certificate) and truststore (CA certificate).**
+
+#### Q&A — What are `service-consumer.crt` and `service-consumer.key`?
+
+**Q: What are `certs/out/service-consumer.crt` and `service-consumer.key`?**
+
+**A:** The two halves of the consumer's identity as PEM text files, the readable copies of what's
+inside `service-consumer-keystore.p12`.
+
+**`service-consumer.crt` — the certificate (public):**
+
+```
+subject = CN=service-consumer, O=com.org      ← who it is
+issuer  = CN=mTLS Demo Root CA, O=com.org     ← who signed it
+valid   = 825 days
+SAN     = DNS:service-consumer, DNS:localhost, IP:127.0.0.1
+EKU     = TLS Web Server + TLS Web Client Authentication
+CA:FALSE, Key Usage: Digital Signature, Key Encipherment
+Public-Key: RSA 2048, signed sha256WithRSAEncryption
+```
+
+The consumer's public key plus its name, signed by the CA. Sent in clear in every handshake, safe
+to share, proves nothing on its own (anyone can send a copy).
+
+**`service-consumer.key` — the private key (secret):** RSA-2048, `-----BEGIN PRIVATE KEY-----`
+(PKCS#8, unencrypted), file mode `-rw-------`. It signs `CertificateVerify` in the handshake, the
+proof the certificate belongs to this service. Whoever has it can act as `service-consumer`.
+
+They are one key pair: the public key in the certificate and the one derived from the private key
+have the same hash.
+
+```bash
+cd certs/out
+openssl x509 -in service-consumer.crt -pubkey -noout | openssl sha256
+openssl pkey -in service-consumer.key -pubout | openssl sha256     # same value
+openssl verify -CAfile ca.crt service-consumer.crt                 # OK
+```
+
+The JVM only reads the `.p12`; the PEM copies are for `curl --cert service-consumer.crt --key
+service-consumer.key` and `openssl`. `certs/out/` is git-ignored, so `.key` and `ca.key` are never
+committed.
+
+> If `certs/out` is empty when one service's script runs, that script creates a **new CA** and only
+> its own stores use it — the other service then no longer trusts it. Run the other service's
+> script too, and copy the new `ca.crt` to `insomnia-certs/`.
 
 <a id="x509-certificate-anatomy"></a>
 ### <span style="color:hsl(300,70%,60%)">7.3 X.509 certificate anatomy</span>
@@ -921,6 +1112,38 @@ flowchart LR
 | `service-producer/…/ssl/truststore.p12` | truststore | trustedCertEntry | `mtls-demo-ca` |
 | `service-consumer/…/ssl/service-consumer-keystore.p12` | keystore | PrivateKeyEntry | `service-consumer` |
 | `service-consumer/…/ssl/truststore.p12` | truststore | trustedCertEntry | `mtls-demo-ca` |
+
+#### Q&A — Are `ca.key` and `ca.crt` inside the service keystores?
+
+**Q: Are the CA key and certificate inside `service-consumer-keystore.p12` and
+`service-producer-keystore.p12`?**
+
+**A:** The CA **certificate** is; the CA **key** is not. Each keystore has one `PrivateKeyEntry`
+(alias `service-consumer` / `service-producer`) with a chain of length 2:
+
+| Inside each keystore | |
+|---|---|
+| The service's own private key (RSA-2048) | ✅ the only private key |
+| The service's own certificate (`CN=service-…`) | ✅ its public key matches that private key |
+| CA certificate (`CN=mTLS Demo Root CA`, RSA-4096) | ✅ second entry in the chain |
+| **CA private key (`ca.key`)** | ❌ |
+
+```bash
+keytool -list -v -storepass changeit \
+  -keystore service-consumer/src/main/resources/ssl/service-consumer-keystore.p12 \
+  | grep -E 'Alias name|Entry type|chain length|^Owner|^Issuer'
+```
+
+- **The CA certificate is there** because `pkcs12 -export -certfile ca.crt` attaches it, so the
+  service sends the whole chain `[leaf, CA]` in its `Certificate` message. It's public and not what
+  creates trust: the peer trusts the CA because `ca.crt` is in **its own truststore**.
+- **The CA key is not there** because whoever has it can sign a certificate for any name and both
+  services would accept it. A service only needs its own private key to prove who it is; signing
+  certificates is a one-time build step.
+- **`ca.key` lives only in `certs/out/`** (git-ignored). Git tracks only the public
+  `insomnia-certs/ca.crt`.
+- **The store password (`changeit`)** encrypts the keystore file. It protects the service's private
+  key; the certificates inside are public anyway.
 
 <a id="keystore-truststore-identical"></a>
 ### <span style="color:hsl(45,80%,50%)">8.2 Are they identical? Can one be built from the other?</span>
@@ -2270,6 +2493,121 @@ flowchart TD
 a JDK `HttpServer` serving a discovery document and a JWKS, which signs Keycloak-shaped tokens.
 `FakeIssuer` ships as a test-jar, and the producer's `MtlsIntegrationTest` uses it too, so the real
 decoder looks up each `kid` over HTTP there as well.
+
+#### Q&A — Can a forged token use a real `kid`?
+
+**Q: The signature is checked with the JWKS key its `kid` names. Can't a forged token simply carry
+the same `kid`?**
+
+**A:** It can, and it's still rejected. The `kid` is public — in every real token's header and in the
+JWKS at `/certs` — so copying it is trivial. But the `kid` only says **which public key to check
+with**:
+
+1. `kid: abc123` → the decoder finds Keycloak's real RSA **public** key in the JWKS.
+2. It checks the signature with that key.
+3. The attacker signed with **his own** private key; only a signature made with Keycloak's private
+   key verifies → `The Token's Signature resulted invalid` → `401`.
+
+Tampering is the same: change `scope` or `aud` in a real token's payload and the `kid` is still
+right, but the signature no longer matches the changed bytes → `401`.
+
+| Attack | Idea | Why it fails in `KidJwtDecoder` |
+|---|---|---|
+| Real `kid`, own private key | hope the lookup is the only check | signature check with Keycloak's public key fails |
+| `alg: HS256`, HMAC keyed with the RSA **public** key | algorithm confusion: the public key is downloadable | the algorithm follows the **key type**: RSA → RS256/384/512 only |
+| `alg: none`, no signature | skip the signature | not accepted |
+| `jku` / `x5u` / `jwk` header pointing to the attacker's key | "verify me with this key instead" | ignored: keys only come from the configured issuer's JWKS |
+| `kid` of Keycloak's encryption key (`use: enc`) | use a real key meant for something else | rejected, not a signing key |
+| Thousands of made-up `kid`s | make the service hammer Keycloak | unknown `kid` → `401`; refetches capped at 10 a minute |
+
+`KidJwtDecoderTest.publishedKidWithWrongPrivateKeyFailsSignatureCheck` is exactly this case.
+
+#### Q&A — How does the producer validate a token without the private key?
+
+**Q: How does the producer validate the JWT offline without the private key? Is the public key enough?**
+
+**A:** Yes, the public key is enough — that's the point of RS256. Keycloak signs with its private
+key; anyone with the public key can check the signature but can't make one.
+
+A JWT is `header.payload.signature`, each part base64url-encoded:
+
+| | Keycloak (signs) | Producer (verifies) |
+|---|---|---|
+| Key | **private** key, never leaves Keycloak | **public** key `n`, `e` from the JWKS |
+| Input | the bytes `header.payload` | the same bytes from the token |
+| Step 1 | SHA-256 hash | SHA-256 hash |
+| Step 2 | padded hash ^ private exponent `d` mod `n` → signature | signature ^ `e` mod `n` → the padded hash Keycloak signed |
+| Result | `signature` part of the token | compare the two hashes: equal → valid |
+
+Making a signature that comes out right under `^e mod n` needs `d`; getting `d` from `n` and `e`
+means factoring a 2048-bit number. Checking needs only `n` and `e`, which are public. So the
+producer can verify tokens but can't create them.
+
+Try it with openssl and nothing but the public key (Keycloak running, `jq` installed):
+
+```bash
+TOKEN=$(curl -s -u insomnia-client:insomnia-client-secret -d grant_type=client_credentials \
+  http://localhost:8180/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
+b64d() { local s=$(echo -n "$1" | tr '_-' '/+'); while [ $(( ${#s} % 4 )) -ne 0 ]; do s="$s="; done; echo -n "$s" | base64 -d; }
+H=${TOKEN%%.*}; R=${TOKEN#*.}; P=${R%%.*}; S=${R#*.}
+KID=$(b64d $H | jq -r .kid)
+X5C=$(curl -s http://localhost:8180/realms/mtls-demo/protocol/openid-connect/certs \
+  | jq -r --arg k "$KID" '.keys[]|select(.kid==$k)|.x5c[0]')
+{ echo "-----BEGIN CERTIFICATE-----"; echo "$X5C" | fold -w64; echo "-----END CERTIFICATE-----"; } \
+  | openssl x509 -pubkey -noout > public.pem
+echo -n "$H.$P" > signed-part.txt; b64d $S > sig.bin
+openssl dgst -sha256 -verify public.pem -signature sig.bin signed-part.txt   # Verified OK
+```
+
+Result against the running Keycloak: the real token gives `Verified OK`; with `scope` changed in
+the payload, `bad signature`; re-signed with another RSA key under the same `kid`,
+`padding check failed`.
+
+"Offline" in this project means:
+
+1. **Once:** on the first token the producer reads `.well-known/openid-configuration`, then the
+   JWKS (public keys only), and caches each key by `kid` for 10 hours.
+2. **Every request:** all local, no call to Keycloak — `kid` and `alg` from the header, cached key,
+   `alg` must fit the key type, signature, then `iss`, `exp` / `nbf` (± 60 s), `aud`; Spring
+   Security then checks the scope (`403` if missing).
+3. **Only for an unknown `kid`** (Keycloak rotated keys) is the JWKS downloaded again, at most
+   10 times a minute.
+
+**Introspection** is the online alternative: POST every token to `/token/introspect` and get
+`{"active": true}`. One network call per request and Keycloak must be up, but it notices a token
+revoked before expiry. Offline validation doesn't, which is why access tokens here live only 300 s.
+
+#### Q&A — Who provides the `kid` the validator matches?
+
+**Q: So to validate with the public key, the `kid` must match on the consumer side, and Keycloak gives
+that `kid`?**
+
+**A:** Mostly. Keycloak provides **both** ends of the match:
+
+| Where | Put there by | Example |
+|---|---|---|
+| Token header `kid` | Keycloak, when it signs with its active private key | `{"alg":"RS256","kid":"_6XW7WPUbOCX…"}` |
+| JWKS entry `kid` | Keycloak, publishing its public keys at `/protocol/openid-connect/certs` | `{"kid":"_6XW7WPUbOCX…","kty":"RSA","alg":"RS256","use":"sig","n":…,"e":…}` |
+
+The validator only matches them; it never chooses a `kid` itself. And the validator is whichever
+service **receives** the token:
+
+| Token | Fetched by | Sent to | Validated by |
+|---|---|---|---|
+| `hello.read` | Insomnia / curl (`insomnia-client`) | service-consumer | **service-consumer** (`aud` = service-consumer) |
+| `greetings.read` | **service-consumer** (client credentials) | service-producer | **service-producer** (`aud` = service-producer) |
+
+The consumer validates inbound tokens but just forwards its own outbound token; the producer
+validates that one.
+
+The `kid` is a lookup hint, not a security check. It exists because the JWKS holds several keys —
+Keycloak publishes an `RS256` / `use: sig` key and an `RSA-OAEP` / `use: enc` key, and during
+rotation old and new signing keys side by side. The full check:
+
+1. `kid` present and found in the JWKS (unknown → refetch; still unknown → `401`).
+2. That key has `use: sig` and its type fits `alg`.
+3. The signature verifies with that public key — **this is what decides**.
+4. `iss`, `exp`, `aud`; then the scope (`403`).
 
 <a id="oauth2-status-codes"></a>
 ### <span style="color:hsl(30,80%,55%)">20.7 Status codes — 401 vs 403</span>
