@@ -1,6 +1,7 @@
 # <span style="color:hsl(55,80%,50%)">learning-mtls — Mutual TLS + OAuth 2.0 between Spring Boot services</span>
 
-## <span style="color:hsl(141,80%,58%)">Table of contents</span>
+<a id="table-of-contents"></a>
+## <span style="color:hsl(141,80%,58%)"><a name="h-00-table-of-contents"><img src="images/icons/heading/README/00-table-of-contents.svg" height="36" align="middle" alt="Table of contents"></a></span>
 
 1. 🎯 [Overview](#overview)
     - 1.1 [mTLS in one picture — CA, keys, keystores, truststores and the two APIs](#mtls-in-one-picture)
@@ -76,7 +77,7 @@
     - 20.9 [Gotchas found while building this](#oauth2-gotchas)
 
 <a id="overview"></a>
-## <span style="color:hsl(278,80%,58%)">1. 🎯 Overview</span>
+## <span style="color:hsl(278,80%,58%)">1. 🎯 <a name="h-01-overview"><img src="images/icons/heading/README/01-overview.svg" height="36" align="middle" alt="Overview"></a></span>
 
 Two Spring Boot 4.1 services that talk over **HTTPS with mutual TLS**: each side proves its
 identity with an X.509 certificate issued by a private demo CA, and each side validates the
@@ -355,7 +356,7 @@ Three things the diagram makes visible:
   truststore is only used for the outbound call: `:9443` asks callers for no certificate.
 
 <a id="modules"></a>
-## <span style="color:hsl(193,80%,58%)">2. 🧩 Modules</span>
+## <span style="color:hsl(193,80%,58%)">2. 🧩 <a name="h-02-modules"><img src="images/icons/heading/README/02-modules.svg" height="36" align="middle" alt="Modules"></a></span>
 
 | Module | Role | Docs |
 |----|----|----|
@@ -368,7 +369,7 @@ Three things the diagram makes visible:
 | [`insomnia-certs/ca.crt`](insomnia-certs/ca.crt) | The demo CA certificate (public), for Insomnia's CA setting ([Insomnia collection](#insomnia)) | — |
 
 <a id="maven-structure"></a>
-## <span style="color:hsl(331,80%,58%)">3. 🏗️ Maven structure</span>
+## <span style="color:hsl(331,80%,58%)">3. 🏗️ <a name="h-03-maven-structure"><img src="images/icons/heading/README/03-maven-structure.svg" height="36" align="middle" alt="Maven structure"></a></span>
 
 ```
 org.springframework.boot:spring-boot-starter-parent:4.1.2
@@ -387,7 +388,7 @@ newer**. `learning-bom` also imports Spring Cloud 2025.1.4, which declares Boot 
 compatible. The consumer's OpenFeign and Feign versions come from there.
 
 <a id="certificates"></a>
-## <span style="color:hsl(56,80%,50%)">4. 🔑 Certificates and generate scripts</span>
+## <span style="color:hsl(56,80%,50%)">4. 🔑 <a name="h-04-certificates-and-generate-scripts"><img src="images/icons/heading/README/04-certificates-and-generate-scripts.svg" height="36" align="middle" alt="Certificates and generate scripts"></a></span>
 
 Each module owns a script next to its stores:
 
@@ -434,7 +435,7 @@ Things worth knowing before you run them:
   *certificate* can always be re-extracted from a committed truststore ([Quick start](#quick-start), step 3).
 
 <a id="security-goals"></a>
-## <span style="color:hsl(0,75%,60%)">5. 🛡️ Security goals and threat model</span>
+## <span style="color:hsl(0,75%,60%)">5. 🛡️ <a name="h-05-security-goals-and-threat-model"><img src="images/icons/heading/README/05-security-goals-and-threat-model.svg" height="36" align="middle" alt="Security goals and threat model"></a></span>
 
 | Goal | Meaning | Provided here by |
 |---|---|---|
@@ -482,7 +483,7 @@ flowchart LR
 | Downgrade to old TLS | Weak protocol negotiated | `enabled-protocols: TLSv1.3,TLSv1.2` | TLS 1.1 refused (`protocol_version` alert) |
 
 <a id="crypto-building-blocks"></a>
-## <span style="color:hsl(200,80%,55%)">6. 🧮 Cryptographic building blocks</span>
+## <span style="color:hsl(200,80%,55%)">6. 🧮 <a name="h-06-cryptographic-building-blocks"><img src="images/icons/heading/README/06-cryptographic-building-blocks.svg" height="36" align="middle" alt="Cryptographic building blocks"></a></span>
 
 Everything in TLS and in Jasypt is assembled from a small set of primitives.
 
@@ -709,7 +710,7 @@ All of these come from a **CSPRNG** ([`SecureRandom`][SecureRandom] in Java, `/d
 Weak randomness breaks everything above it.
 
 <a id="pki"></a>
-## <span style="color:hsl(193,80%,58%)">7. 📜 PKI — keys, certificates and CAs</span>
+## <span style="color:hsl(193,80%,58%)">7. 📜 <a name="h-07-pki-keys-certificates-and-cas"><img src="images/icons/heading/README/07-pki-keys-certificates-and-cas.svg" height="36" align="middle" alt="PKI — keys, certificates and CAs"></a></span>
 
 | Term | What it is | In this project |
 |---|---|---|
@@ -1087,7 +1088,7 @@ In this demo, "revoking" a service = regenerate the CA (run both scripts) or rem
 from `mtls.allowed-client-cns`.
 
 <a id="stores-and-formats"></a>
-## <span style="color:hsl(30,80%,55%)">8. 🗄️ Keystores, truststores and file formats</span>
+## <span style="color:hsl(30,80%,55%)">8. 🗄️ <a name="h-08-keystores-truststores-and-file-formats"><img src="images/icons/heading/README/08-keystores-truststores-and-file-formats.svg" height="36" align="middle" alt="Keystores, truststores and file formats"></a></span>
 
 <a id="keystore-vs-truststore"></a>
 ### <span style="color:hsl(20,80%,58%)">8.1 Keystore vs truststore</span>
@@ -1282,7 +1283,7 @@ flowchart LR
 ```
 
 <a id="tcp-ip-model"></a>
-## <span style="color:hsl(170,75%,48%)">9. 🌐 TCP/IP model — how a TLS call travels</span>
+## <span style="color:hsl(170,75%,48%)">9. 🌐 <a name="h-09-tcp-ip-model-how-a-tls-call-travels"><img src="images/icons/heading/README/09-tcp-ip-model-how-a-tls-call-travels.svg" height="36" align="middle" alt="TCP/IP model — how a TLS call travels"></a></span>
 
 Every call in this project is HTTP inside TLS inside TCP inside IP. TLS protects only what it
 wraps: the layers below it still carry addresses, ports and sizes in the clear. This section
@@ -1579,7 +1580,7 @@ To see all four layers of real packets at once, capture the loopback interface w
 followed by TLS records whose contents stop being readable after the ServerHello.
 
 <a id="tls-protocol"></a>
-## <span style="color:hsl(200,80%,55%)">10. 🔐 TLS protocol</span>
+## <span style="color:hsl(200,80%,55%)">10. 🔐 <a name="h-10-tls-protocol"><img src="images/icons/heading/README/10-tls-protocol.svg" height="36" align="middle" alt="TLS protocol"></a></span>
 
 TLS sits between HTTP and TCP ([section 9](#tcp-ip-model)). This section covers what happens inside it.
 
@@ -1735,7 +1736,7 @@ that produced them — altering any message changes all keys.
 | CA-trusted cert, CN not allow-listed | *(no alert — TLS succeeded)* | HTTP `403` |
 
 <a id="authn-vs-authz"></a>
-## <span style="color:hsl(120,60%,45%)">11. 🧷 Authentication vs authorization</span>
+## <span style="color:hsl(120,60%,45%)">11. 🧷 <a name="h-11-authentication-vs-authorization"><img src="images/icons/heading/README/11-authentication-vs-authorization.svg" height="36" align="middle" alt="Authentication vs authorization"></a></span>
 
 mTLS answers **"who are you?"** (authentication). It does **not** answer **"may you do this?"**
 (authorization). Any cert signed by the CA passes TLS, so the producer adds two more gates: a CN
@@ -1780,7 +1781,7 @@ The certificate says which machine connected; the token says which OAuth client 
 what it may do. [Section 20](#oauth2) walks through the token side.
 
 <a id="spring-ssl-wiring"></a>
-## <span style="color:hsl(30,80%,55%)">12. 🌱 How Spring Boot wires TLS (SSL bundles → JSSE)</span>
+## <span style="color:hsl(30,80%,55%)">12. 🌱 <a name="h-12-how-spring-boot-wires-tls-ssl-bundles-jsse"><img src="images/icons/heading/README/12-how-spring-boot-wires-tls-ssl-bundles-jsse.svg" height="36" align="middle" alt="How Spring Boot wires TLS (SSL bundles → JSSE)"></a></span>
 
 Java's TLS implementation is **JSSE** (`javax.net.ssl`). Spring Boot's **SSL bundles** load the
 stores once and hand a ready [`SSLContext`][SSLContext] to both the embedded server and HTTP clients.
@@ -1832,7 +1833,7 @@ consumer supplies its own [`feign.Client`][Client] ([consumer README](service-co
 | `server.ssl.client-auth` | `none` / `want` (ask, don't require) / **`need`** (require) |
 
 <a id="secrets-at-rest"></a>
-## <span style="color:hsl(240,80%,65%)">13. 🔑 Secrets at rest — Jasypt `ENC(...)`</span>
+## <span style="color:hsl(240,80%,65%)">13. 🔑 <a name="h-13-secrets-at-rest-jasypt-enc"><img src="images/icons/heading/README/13-secrets-at-rest-jasypt-enc.svg" height="36" align="middle" alt="Secrets at rest — Jasypt ENC(...)"></a></span>
 
 The producer's DB password is stored as `ENC(<base64>)` in `application.yml` and decrypted in
 memory at startup with a master key from `JASYPT_ENCRYPTOR_PASSWORD`. Algorithm
@@ -1928,7 +1929,7 @@ java -cp ~/.m2/repository/org/jasypt/jasypt/1.9.3/jasypt-1.9.3.jar \
 - To encrypt a new value, see the [producer README](service-producer/README.md#encrypt-decrypt-a-value).
 
 <a id="inspecting-the-material"></a>
-## <span style="color:hsl(193,80%,58%)">14. 🔍 Inspecting and debugging</span>
+## <span style="color:hsl(193,80%,58%)">14. 🔍 <a name="h-14-inspecting-and-debugging"><img src="images/icons/heading/README/14-inspecting-and-debugging.svg" height="36" align="middle" alt="Inspecting and debugging"></a></span>
 
 ```bash
 # certificate details (subject, issuer, SAN, EKU, validity)
@@ -2027,7 +2028,7 @@ Reading the trace:
   headers and bodies end up in the log.
 
 <a id="production-hardening"></a>
-## <span style="color:hsl(0,75%,60%)">15. 🏭 Production hardening checklist</span>
+## <span style="color:hsl(0,75%,60%)">15. 🏭 <a name="h-15-production-hardening-checklist"><img src="images/icons/heading/README/15-production-hardening-checklist.svg" height="36" align="middle" alt="Production hardening checklist"></a></span>
 
 | Area | Demo | Production |
 |---|---|---|
@@ -2046,7 +2047,7 @@ Reading the trace:
 | Token endpoint over TLS | Plain HTTP to `localhost:8180` | HTTPS only; the services trust Keycloak's CA |
 
 <a id="glossary"></a>
-## <span style="color:hsl(260,60%,65%)">16. 📖 Glossary</span>
+## <span style="color:hsl(260,60%,65%)">16. 📖 <a name="h-16-glossary"><img src="images/icons/heading/README/16-glossary.svg" height="36" align="middle" alt="Glossary"></a></span>
 
 | Term | Meaning |
 |---|---|
@@ -2098,7 +2099,7 @@ Reading the trace:
 | **X.509** | Certificate format standard |
 
 <a id="quick-start"></a>
-## <span style="color:hsl(120,60%,45%)">17. 🚀 Quick start</span>
+## <span style="color:hsl(120,60%,45%)">17. 🚀 <a name="h-17-quick-start"><img src="images/icons/heading/README/17-quick-start.svg" height="36" align="middle" alt="Quick start"></a></span>
 
 | Prerequisite | Why |
 |---|---|
@@ -2162,7 +2163,7 @@ docker compose down
   **before** sending anything ([19.2](#insomnia-ca-certificate)).
 
 <a id="maven-commands"></a>
-## <span style="color:hsl(30,80%,55%)">18. 🔨 Maven commands</span>
+## <span style="color:hsl(30,80%,55%)">18. 🔨 <a name="h-18-maven-commands"><img src="images/icons/heading/README/18-maven-commands.svg" height="36" align="middle" alt="Maven commands"></a></span>
 
 | Command | What it does |
 |---|---|
@@ -2179,7 +2180,7 @@ docker compose down
 `mvn test` and `mvn package` need Docker too, unless you pass `-DskipTests`.
 
 <a id="insomnia"></a>
-## <span style="color:hsl(275,80%,58%)">19. 🧪 Insomnia collection</span>
+## <span style="color:hsl(275,80%,58%)">19. 🧪 <a name="h-19-insomnia-collection"><img src="images/icons/heading/README/19-insomnia-collection.svg" height="36" align="middle" alt="Insomnia collection"></a></span>
 
 Insomnia never imports certificates. Its importer only carries workspaces, folders, requests and
 environments. So after importing, set up the certificates **once**, before calling any API.
@@ -2315,7 +2316,7 @@ restart the producer with the `tls-debug` profile ([14.1](#tls-handshake-trace))
 certificate configured, its trace shows `Fatal (CERTIFICATE_REQUIRED): Empty client certificate chain`.
 
 <a id="oauth2"></a>
-## <span style="color:hsl(45,85%,55%)">20. 🎫 OAuth 2.0 with Keycloak — client credentials</span>
+## <span style="color:hsl(45,85%,55%)">20. 🎫 <a name="h-20-oauth-2-0-with-keycloak-client-credentials"><img src="images/icons/heading/README/20-oauth-2-0-with-keycloak-client-credentials.svg" height="36" align="middle" alt="OAuth 2.0 with Keycloak — client credentials"></a></span>
 
 mTLS proves which **machine** holds the other end of the connection. OAuth 2.0 adds a second,
 independent credential inside the HTTP request: an **access token** from Keycloak that says which

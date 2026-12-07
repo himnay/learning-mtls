@@ -6,7 +6,8 @@ the token's **`kid`** from the issuer's JWKS with **Auth0 [jwks-rsa][jwks-rsa] 0
 Spring Boot's default Nimbus decoder. The big picture is in the
 [root README, section 20](../README.md#oauth2).
 
-## <span style="color:hsl(141,80%,58%)">Classes</span>
+<a id="classes"></a>
+## <span style="color:hsl(141,80%,58%)"><a name="h-00-classes"><img src="images/icons/heading/README/00-classes.svg" height="36" align="middle" alt="Classes"></a></span>
 
 | Class | Does |
 |---|---|
@@ -23,7 +24,8 @@ JwtDecoder jwtDecoder(
 }
 ```
 
-## <span style="color:hsl(278,80%,58%)">What gets rejected</span>
+<a id="what-gets-rejected"></a>
+## <span style="color:hsl(278,80%,58%)"><a name="h-00-what-gets-rejected"><img src="images/icons/heading/README/00-what-gets-rejected.svg" height="36" align="middle" alt="What gets rejected"></a></span>
 
 | Token | Result |
 |---|---|
@@ -41,7 +43,8 @@ JwtDecoder jwtDecoder(
 Scope checks are not done here: `SecurityConfig` in each service maps `scope` to `SCOPE_*`
 authorities and answers `403` when one is missing.
 
-## <span style="color:hsl(193,80%,58%)">Dependencies</span>
+<a id="dependencies"></a>
+## <span style="color:hsl(193,80%,58%)"><a name="h-00-dependencies"><img src="images/icons/heading/README/00-dependencies.svg" height="36" align="middle" alt="Dependencies"></a></span>
 
 | Artifact | Scope | Why |
 |---|---|---|
@@ -55,7 +58,8 @@ The aggregator manages the Auth0 versions. Don't import a third-party BOM into i
 `dependencyManagement` without checking what it pins: one that pins Jackson 2 overrides Boot's
 version and breaks actuator ([20.9](../README.md#oauth2-gotchas)).
 
-## <span style="color:hsl(331,80%,58%)">Testing</span>
+<a id="testing"></a>
+## <span style="color:hsl(331,80%,58%)"><a name="h-00-testing"><img src="images/icons/heading/README/00-testing.svg" height="36" align="middle" alt="Testing"></a></span>
 
 ```bash
 mvn -pl oauth-jwt verify       # no Docker, no Keycloak

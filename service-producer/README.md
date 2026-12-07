@@ -1,6 +1,7 @@
 # <span style="color:hsl(3,80%,58%)">service-producer — mTLS + OAuth 2.0 REST Provider</span>
 
-## <span style="color:hsl(141,80%,58%)">Table of contents</span>
+<a id="table-of-contents"></a>
+## <span style="color:hsl(141,80%,58%)"><a name="h-00-table-of-contents"><img src="images/icons/heading/README/00-table-of-contents.svg" height="36" align="middle" alt="Table of contents"></a></span>
 
 1. 🧰 [Stack](#stack)
 2. 🎯 [What this service does](#what-this-service-does)
@@ -33,7 +34,7 @@
     - 13.9 [What is signing during the TLS handshake, and why does it need a private key?](#qa-handshake-signing)
 
 <a id="stack"></a>
-## <span style="color:hsl(278,80%,58%)">1. 🧰 Stack</span>
+## <span style="color:hsl(278,80%,58%)">1. 🧰 <a name="h-01-stack"><img src="images/icons/heading/README/01-stack.svg" height="36" align="middle" alt="Stack"></a></span>
 
 | Component         | Version / Detail                                                        |
 |-------------------|-------------------------------------------------------------------------|
@@ -51,7 +52,7 @@
 | Build             | Maven 3.9+                                                              |
 
 <a id="what-this-service-does"></a>
-## <span style="color:hsl(56,80%,50%)">2. 🎯 What this service does</span>
+## <span style="color:hsl(56,80%,50%)">2. 🎯 <a name="h-02-what-this-service-does"><img src="images/icons/heading/README/02-what-this-service-does.svg" height="36" align="middle" alt="What this service does"></a></span>
 
 `service-producer` is the **server side** of the mTLS pair. It exposes one REST endpoint that
 returns a localised greeting read from PostgreSQL. It accepts a connection **only** when the
@@ -87,7 +88,7 @@ sequenceDiagram
 ```
 
 <a id="features-used"></a>
-## <span style="color:hsl(193,80%,58%)">3. ✨ Features used</span>
+## <span style="color:hsl(193,80%,58%)">3. ✨ <a name="h-03-features-used"><img src="images/icons/heading/README/03-features-used.svg" height="36" align="middle" alt="Features used"></a></span>
 
 | Feature | Where | Why |
 |---|---|---|
@@ -107,7 +108,7 @@ sequenceDiagram
 | **Custom banner** | `src/main/resources/banner.txt` | Shows service name, Boot/Java versions, port and client-auth mode at startup. |
 
 <a id="how-mutual-tls-is-enforced"></a>
-## <span style="color:hsl(331,80%,58%)">4. 🔐 How mutual TLS is enforced</span>
+## <span style="color:hsl(331,80%,58%)">4. 🔐 <a name="h-04-how-mutual-tls-is-enforced"><img src="images/icons/heading/README/04-how-mutual-tls-is-enforced.svg" height="36" align="middle" alt="How mutual TLS is enforced"></a></span>
 
 ### <span style="color:hsl(20,80%,58%)">4.1 Key material</span>
 
@@ -167,7 +168,7 @@ Neither needs a token. The filter runs before Spring Security, so an unknown CN 
 valid token. The full token flow is in the [root README, section 20](../README.md#oauth2).
 
 <a id="database"></a>
-## <span style="color:hsl(165,80%,45%)">5. 🗄️ Database — PostgreSQL + Flyway</span>
+## <span style="color:hsl(165,80%,45%)">5. 🗄️ <a name="h-05-database-postgresql-flyway"><img src="images/icons/heading/README/05-database-postgresql-flyway.svg" height="36" align="middle" alt="Database — PostgreSQL + Flyway"></a></span>
 
 PostgreSQL runs from the root [`docker-compose.yml`](../docker-compose.yml) (`postgres:19beta3`, host port **5434**).
 The container starts with an empty database; **Flyway owns the schema**.
@@ -187,7 +188,7 @@ docker exec mtls-postgres psql -U mtls -d mtls_db \
 To keep it reproducible, ship the row as a new migration instead (e.g. `V3__add_italian.sql`).
 
 <a id="encrypted-db-password"></a>
-## <span style="color:hsl(240,80%,65%)">6. 🔑 Encrypted DB password — Jasypt `ENC(...)`</span>
+## <span style="color:hsl(240,80%,65%)">6. 🔑 <a name="h-06-encrypted-db-password-jasypt-enc"><img src="images/icons/heading/README/06-encrypted-db-password-jasypt-enc.svg" height="36" align="middle" alt="Encrypted DB password — Jasypt ENC(...)"></a></span>
 
 <a id="jasypt-configuration"></a>
 ### <span style="color:hsl(20,80%,58%)">6.1 Configuration</span>
@@ -378,7 +379,7 @@ The real cause is only logged at debug level. To see it, start with
 encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibleException`.
 
 <a id="api"></a>
-## <span style="color:hsl(300,70%,60%)">7. 🌐 API</span>
+## <span style="color:hsl(300,70%,60%)">7. 🌐 <a name="h-07-api"><img src="images/icons/heading/README/07-api.svg" height="36" align="middle" alt="API"></a></span>
 
 ### `GET /api/v1/greetings/{name}?lang={code}`
 
@@ -413,7 +414,7 @@ Actuator (a client cert is always required): `GET /actuator/health` accepts any 
 because it's exempt from the CN check. `GET /actuator/info` needs an allow-listed CN.
 
 <a id="configuration-reference"></a>
-## <span style="color:hsl(30,80%,55%)">8. ⚙️ Configuration reference</span>
+## <span style="color:hsl(30,80%,55%)">8. ⚙️ <a name="h-08-configuration-reference"><img src="images/icons/heading/README/08-configuration-reference.svg" height="36" align="middle" alt="Configuration reference"></a></span>
 
 | Env var | Default | Purpose |
 |---|---|---|
@@ -435,7 +436,7 @@ because it's exempt from the CN check. `GET /actuator/info` needs an allow-liste
 | `mtls.allowed-client-cns` | `[service-consumer]` |
 
 <a id="running-locally"></a>
-## <span style="color:hsl(200,80%,55%)">9. 🚀 Running locally</span>
+## <span style="color:hsl(200,80%,55%)">9. 🚀 <a name="h-09-running-locally"><img src="images/icons/heading/README/09-running-locally.svg" height="36" align="middle" alt="Running locally"></a></span>
 
 ```bash
 # from the repo root
@@ -471,7 +472,7 @@ curl --cacert ca.crt https://localhost:8443/api/v1/greetings/x
 ```
 
 <a id="testing"></a>
-## <span style="color:hsl(120,60%,45%)">10. 🧪 Testing</span>
+## <span style="color:hsl(120,60%,45%)">10. 🧪 <a name="h-10-testing"><img src="images/icons/heading/README/10-testing.svg" height="36" align="middle" alt="Testing"></a></span>
 
 ```bash
 mvn -pl service-producer verify      # needs a Docker daemon (Testcontainers)
@@ -499,7 +500,7 @@ truststore. Because the class name ends in `Test`, Surefire runs it in the `test
 | `handshakeFailsWithoutClientCertificate` | none | — | [`ResourceAccessException`][ResourceAccessException] (TLS) |
 
 <a id="project-layout"></a>
-## <span style="color:hsl(260,60%,65%)">11. 📁 Project layout</span>
+## <span style="color:hsl(260,60%,65%)">11. 📁 <a name="h-11-project-layout"><img src="images/icons/heading/README/11-project-layout.svg" height="36" align="middle" alt="Project layout"></a></span>
 
 ```
 service-producer
@@ -534,7 +535,7 @@ service-producer
 ```
 
 <a id="production-notes"></a>
-## <span style="color:hsl(0,80%,60%)">12. ⚠️ Production notes</span>
+## <span style="color:hsl(0,80%,60%)">12. ⚠️ <a name="h-12-production-notes"><img src="images/icons/heading/README/12-production-notes.svg" height="36" align="middle" alt="Production notes"></a></span>
 
 - The `.p12` stores in `src/*/resources/ssl` are **demo material** committed so the project runs
   out of the box. Real deployments mount stores from a secret manager and set
@@ -547,7 +548,7 @@ service-producer
   without the client's key, and fetch the JWKS over HTTPS.
 
 <a id="qa"></a>
-## <span style="color:hsl(190,80%,50%)">13. ❓ Q&A</span>
+## <span style="color:hsl(190,80%,50%)">13. ❓ <a name="h-13-q-a"><img src="images/icons/heading/README/13-q-a.svg" height="36" align="middle" alt="Q&amp;A"></a></span>
 
 <a id="qa-keystore-from-crt"></a>
 ### <span style="color:hsl(20,80%,58%)">13.1 How do I create a keystore and a truststore from a CA-issued `.crt` file?</span>
