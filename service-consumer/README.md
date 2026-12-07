@@ -188,7 +188,7 @@ Hostname verification stays **on**: the producer cert's SAN must match the host 
 <a id="api"></a>
 ## <span style="color:hsl(300,70%,60%)">5. 🌐 <a name="h-05-api"><img src="images/icons/heading/README/05-api.svg" height="36" align="middle" alt="API"></a></span>
 
-### `GET /api/v1/hello/{name}?lang={code}`
+### <span style="color:hsl(20,80%,58%)">`GET /api/v1/hello/{name}?lang={code}`</span>
 
 | Param | In | Default | Description |
 |---|---|---|---|

@@ -381,7 +381,7 @@ encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibl
 <a id="api"></a>
 ## <span style="color:hsl(300,70%,60%)">7. 🌐 <a name="h-07-api"><img src="images/icons/heading/README/07-api.svg" height="36" align="middle" alt="API"></a></span>
 
-### `GET /api/v1/greetings/{name}?lang={code}`
+### <span style="color:hsl(20,80%,58%)">`GET /api/v1/greetings/{name}?lang={code}`</span>
 
 | Param | In | Default | Description |
 |---|---|---|---|
