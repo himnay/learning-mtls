@@ -4,7 +4,7 @@ services:
   # Schema is owned by Flyway inside service-producer — this container only
   # provides an empty database.
   postgres:
-    image: postgres:19beta3  # latest PG 19 beta (Debian trixie); -alpine betas have been unreliable
+    image: postgres:19  # PostgreSQL 19 GA (Debian trixie)
     container_name: mtls-postgres
     ports:
       - "5434:5432"

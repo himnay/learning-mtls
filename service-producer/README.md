@@ -42,7 +42,7 @@
 | Spring Boot       | 4.1.2 (via `learning-mtls` → `super-pom`)                               |
 | Web               | Spring MVC on embedded Tomcat, HTTPS only (port `8443`)                 |
 | TLS               | Spring Boot SSL bundles, PKCS12, TLS 1.3 / 1.2                          |
-| Persistence       | Spring Data JDBC + PostgreSQL 19 (beta3), HikariCP                      |
+| Persistence       | Spring Data JDBC + PostgreSQL 19, HikariCP                              |
 | Migrations        | Flyway 12 (`spring-boot-starter-flyway` + `flyway-database-postgresql`) |
 | Secret encryption | Jasypt Spring Boot 4.0.4 (`PBEWITHHMACSHA512ANDAES_256`)                |
 | OAuth 2.0         | Spring Security 7.1 resource server; tokens from Keycloak 26.8, validated by `kid` with Auth0 java-jwt + jwks-rsa ([`oauth-jwt`](../oauth-jwt/README.md)) |
@@ -174,7 +174,7 @@ valid token. The full token flow is in the [root README, section 20](../README.m
 <a id="database"></a>
 ## <span style="color:hsl(165,80%,45%)">5. 🗄️ <a name="h-05-database-postgresql-flyway"><img src="images/icons/heading/README/05-database-postgresql-flyway.svg" height="36" align="middle" alt="Database — PostgreSQL + Flyway"></a></span>
 
-PostgreSQL runs from the root [`docker-compose.yml`](../docker-compose.yml) (`postgres:19beta3`, host port **5434**).
+PostgreSQL runs from the root [`docker-compose.yml`](../docker-compose.yml) (`postgres:19`, host port **5434**).
 The container starts with an empty database; **Flyway owns the schema**.
 
 | Migration | Purpose |
