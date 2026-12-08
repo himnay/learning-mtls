@@ -3,16 +3,25 @@ package com.org.mtls.producer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.org.mtls.jwt.CertificateBoundTokenValidator;
 import com.org.mtls.jwt.testing.FakeIssuer;
 import com.org.mtls.producer.dto.Greeting;
+import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.cert.X509Certificate;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.restclient.autoconfigure.RestClientSsl;
+import org.springframework.boot.ssl.SslBundles;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -26,6 +35,8 @@ import org.springframework.web.client.RestClient;
  * applied by Flyway) and exercises the handshake with different client identities, then the
  * OAuth 2.0 layer: {@link FakeIssuer} plays Keycloak (discovery document + JWKS) and signs the
  * tokens, so the real {@code KidJwtDecoder} (Auth0 java-jwt + jwks-rsa) looks up each token's kid over HTTP.
+ * Like Keycloak for a client that fetched its token over mTLS, the fake issuer binds tokens to the
+ * caller's certificate (RFC 8705: {@code cnf.x5t#S256}); the producer accepts only those.
  * Client keystores come from {@code src/test/resources/ssl}; requires a Docker daemon.
  */
 @Import(TestcontainersConfiguration.class)
@@ -59,6 +70,9 @@ class MtlsIntegrationTest {
 
     @Autowired
     private RestClientSsl ssl;
+
+    @Autowired
+    private SslBundles sslBundles;
 
     private static final FakeIssuer ISSUER = FakeIssuer.start();
     private static final String KID = ISSUER.publishNewKey();
@@ -107,8 +121,45 @@ class MtlsIntegrationTest {
 
     @Test
     void tokenWithoutGreetingsScopeIsForbidden() {
-        String token = ISSUER.token(KID, "untrusted-client", "service-producer", "profile");
+        String token = ISSUER.boundToken(KID, "untrusted-client", "service-producer", "profile", thumbprint("allowed-client"));
         assertStatus(greeting("allowed-client", "/api/v1/greetings/mtls", token), HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void unboundBearerTokenIsUnauthorized() {
+        // signature, iss, aud and scope are all fine: only the RFC 8705 binding (cnf claim) is missing
+        String token = ISSUER.token(KID, "service-consumer", "service-producer", "greetings.read");
+
+        HttpClientErrorException ex = assertStatus(greeting("allowed-client", "/api/v1/greetings/mtls", token), HttpStatus.UNAUTHORIZED);
+        assertThat(ex.getResponseHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
+                .contains("error=\"invalid_token\"", "not certificate-bound",
+                        "resource_metadata=\"https://localhost:" + port + "/.well-known/oauth-protected-resource\"");
+    }
+
+    @Test
+    void tokenBoundToAnotherCertificateIsUnauthorized() {
+        // a stolen token: issued to the holder of service-unknown's key, replayed over service-consumer's connection
+        String token = ISSUER.boundToken(KID, "service-consumer", "service-producer", "greetings.read", thumbprint("unknown-client"));
+
+        HttpClientErrorException ex = assertStatus(greeting("allowed-client", "/api/v1/greetings/mtls", token), HttpStatus.UNAUTHORIZED);
+        assertThat(ex.getResponseHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
+                .contains("error=\"invalid_token\"", "does not match the cnf claim");
+    }
+
+    @Test
+    void protectedResourceMetadataAdvertisesCertificateBoundTokens() {
+        Map<String, Object> metadata = client("allowed-client")
+                .get()
+                .uri("/.well-known/oauth-protected-resource")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+
+        assertThat(metadata)
+                .containsEntry("resource", "https://localhost:" + port)
+                .containsEntry("authorization_servers", List.of(ISSUER.issuer()))
+                .containsEntry("scopes_supported", List.of("greetings.read"))
+                .containsEntry("bearer_methods_supported", List.of("header"))
+                .containsEntry("tls_client_certificate_bound_access_tokens", true);
     }
 
     @Test
@@ -140,8 +191,31 @@ class MtlsIntegrationTest {
                 .isInstanceOf(ResourceAccessException.class);
     }
 
+    /** What Keycloak issues to service-consumer over mTLS: bound to the certificate the test presents as allowed-client. */
     private String validToken() {
-        return ISSUER.token(KID, "service-consumer", "service-producer", "greetings.read");
+        return ISSUER.boundToken(KID, "service-consumer", "service-producer", "greetings.read", thumbprint("allowed-client"));
+    }
+
+    /** RFC 8705 x5t#S256 of the client certificate in the bundle's keystore. */
+    private String thumbprint(String bundle) {
+        KeyStore keyStore = sslBundles.getBundle(bundle).getStores().getKeyStore();
+        try {
+            String alias = Collections.list(keyStore.aliases()).stream()
+                    .filter(a -> isKeyEntry(keyStore, a))
+                    .findFirst()
+                    .orElseThrow();
+            return CertificateBoundTokenValidator.thumbprint((X509Certificate) keyStore.getCertificate(alias));
+        } catch (KeyStoreException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static boolean isKeyEntry(KeyStore keyStore, String alias) {
+        try {
+            return keyStore.isKeyEntry(alias);
+        } catch (KeyStoreException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String bearer(String token) {
@@ -161,10 +235,14 @@ class MtlsIntegrationTest {
                 .toBodilessEntity();
     }
 
-    private static void assertStatus(Runnable call, HttpStatus expected) {
-        assertThatThrownBy(call::run)
-                .isInstanceOfSatisfying(HttpClientErrorException.class,
-                        ex -> assertThat(ex.getStatusCode()).isEqualTo(expected));
+    private static HttpClientErrorException assertStatus(Runnable call, HttpStatus expected) {
+        try {
+            call.run();
+        } catch (HttpClientErrorException ex) {
+            assertThat(ex.getStatusCode()).isEqualTo(expected);
+            return ex;
+        }
+        throw new AssertionError("Expected HTTP " + expected + ", but the call succeeded");
     }
 
     private RestClient client(String bundle) {

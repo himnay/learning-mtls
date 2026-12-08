@@ -3,8 +3,9 @@
 A small library used by both services. It provides a Spring Security `JwtDecoder` that checks
 Keycloak access tokens with **Auth0 [java-jwt][java-jwt] 4.6.2** and picks the verification key by
 the token's **`kid`** from the issuer's JWKS with **Auth0 [jwks-rsa][jwks-rsa] 0.24.2**. It replaces
-Spring Boot's default Nimbus decoder. The big picture is in the
-[root README, section 20](../README.md#oauth2).
+Spring Boot's default Nimbus decoder. Its `CertificateBoundTokenValidator` adds the RFC 8705 check:
+a certificate-bound token is accepted only with the client certificate it was issued to. The big
+picture is in the [root README, section 20](../README.md#oauth2) and [20.10](../README.md#oauth2-rfc8705).
 
 <a id="classes"></a>
 ## <span style="color:hsl(141,80%,58%)"><a name="h-00-classes"><img src="images/icons/heading/README/00-classes.svg" height="36" align="middle" alt="Classes"></a></span>
@@ -12,7 +13,8 @@ Spring Boot's default Nimbus decoder. The big picture is in the
 | Class | Does |
 |---|---|
 | `IssuerJwkProvider` | jwks-rsa `JwkProvider` for an OIDC issuer. First call: reads `<issuer>/.well-known/openid-configuration`, checks its `issuer`, takes `jwks_uri`. Then delegates to jwks-rsa: keys cached by `kid` (10 for 10 h by default); a `kid` not in the cache downloads the JWKS again, at most 10 times a minute |
-| `KidJwtDecoder` | `JwtDecoder`: decode header → `kid`, `alg` → key from the provider → java-jwt `Algorithm` chosen from the key type and `alg` (RS256/384/512, ES256/384/512) → `JWTVerifier` (signature, `iss`, `exp`/`nbf` ± 60 s, `exp` present) → `aud` check → Spring `Jwt` (header and payload parsed with Jackson 3) |
+| `KidJwtDecoder` | `JwtDecoder`: decode header → `kid`, `alg` → key from the provider → java-jwt `Algorithm` chosen from the key type and `alg` (RS256/384/512, ES256/384/512) → `JWTVerifier` (signature, `iss`, `exp`/`nbf` ± 60 s, `exp` present) → `aud` check → Spring `Jwt` (header and payload parsed with Jackson 3) → the extra validator set with `setJwtValidator`, if any; its errors become a `JwtValidationException` (a `BadJwtException`, so `401`) |
+| `CertificateBoundTokenValidator` | `OAuth2TokenValidator<Jwt>` for RFC 8705 §3: compares `cnf.x5t#S256` with base64url(SHA-256(DER)) of the client certificate. `forCurrentRequest(required)` takes the certificate Tomcat verified in the handshake: request attribute `jakarta.servlet.request.X509Certificate`, read through Spring's `RequestContextHolder`. With `required = true` a token without `cnf` is refused (service-producer); with `false` it passes (service-consumer). A bound token is always checked |
 
 ```java
 // in each service's SecurityConfig
@@ -20,9 +22,17 @@ Spring Boot's default Nimbus decoder. The big picture is in the
 JwtDecoder jwtDecoder(
         @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuer,
         @Value("${spring.security.oauth2.resourceserver.jwt.audiences}") List<String> audiences) {
-    return KidJwtDecoder.forIssuer(issuer, audiences);
+    KidJwtDecoder decoder = KidJwtDecoder.forIssuer(issuer, audiences);
+    // RFC 8705. service-producer: mtls.require-certificate-bound-tokens (true); service-consumer: false
+    decoder.setJwtValidator(CertificateBoundTokenValidator.forCurrentRequest(true));
+    return decoder;
 }
 ```
+
+The extra validator runs only after the signature, `iss`, `exp` and `aud` checks have passed.
+`forCurrentRequest` needs the servlet request on the current thread. Spring Boot's
+`RequestContextFilter` binds it before Spring Security's filter chain, which calls the decoder, so
+this works on the servlet stack, not in WebFlux.
 
 <a id="what-gets-rejected"></a>
 ## <span style="color:hsl(278,80%,58%)"><a name="h-00-what-gets-rejected"><img src="images/icons/heading/README/00-what-gets-rejected.svg" height="36" align="middle" alt="What gets rejected"></a></span>
@@ -38,6 +48,10 @@ JwtDecoder jwtDecoder(
 | Wrong `iss` | `401` |
 | Expired beyond the 60 s skew / no `exp` | `401` `Jwt expired at …` / `… exp …` |
 | `aud` without one of the configured audiences | `401` `The aud claim is not valid` |
+| With `CertificateBoundTokenValidator`: `cnf.x5t#S256` ≠ the thumbprint of the request's client certificate | `401` `x5t#S256 of the client certificate does not match the cnf claim of the access token` |
+| … a bound token on a request without a client certificate | `401` `Access token is certificate-bound, but the request has no client certificate` |
+| … `cnf` that isn't an object or has no `x5t#S256` (e.g. only DPoP's `jkt`) | `401` `The cnf claim has no x5t#S256 certificate thumbprint` |
+| … no `cnf` at all, with `required = true` | `401` `Access token is not certificate-bound (no cnf claim); this resource accepts only RFC 8705 tokens` |
 | Discovery or JWKS download fails | `JwtException` (not `BadJwtException`) → `500`: a server problem, not a bad token |
 
 Scope checks are not done here: `SecurityConfig` in each service maps `scope` to `SCOPE_*`
@@ -51,7 +65,7 @@ authorities and answers `403` when one is missing.
 | `com.auth0:java-jwt` | compile | Signature and claim verification. Uses Jackson 2 internally; its version comes from Boot's `jackson-2-bom` (2.21.x) |
 | `com.auth0:jwks-rsa` | compile | JWKS download, `kid` lookup, Guava cache, token-bucket rate limit |
 | `tools.jackson.core:jackson-databind` | compile | Header/payload JSON → `Map` for Spring's `Jwt` (Boot 4's Jackson 3) |
-| `spring-security-oauth2-jose`, `-resource-server` | compile | `JwtDecoder`, `Jwt`, `BadJwtException` |
+| `spring-security-oauth2-jose`, `-resource-server` | compile | `JwtDecoder`, `Jwt`, `BadJwtException`, `OAuth2TokenValidator`. They bring `spring-web`, whose `RequestContextHolder` gives `CertificateBoundTokenValidator` the current request |
 | `spring-boot-starter-restclient` | compile | Reading the discovery document |
 
 The aggregator manages the Auth0 versions. Don't import a third-party BOM into its
@@ -67,8 +81,10 @@ mvn -pl oauth-jwt verify       # no Docker, no Keycloak
 
 `FakeIssuer` (`src/test/java/com/org/mtls/jwt/testing`) plays Keycloak: a JDK `HttpServer` on a
 random port serving the discovery document and a JWKS (published RSA keys with `use: sig` plus a
-`use: enc` key, as Keycloak does), and it signs Keycloak-shaped tokens with java-jwt. The module
-publishes it as a **test-jar**, which `service-producer`'s `MtlsIntegrationTest` uses.
+`use: enc` key, as Keycloak does), and it signs Keycloak-shaped tokens with java-jwt;
+`boundToken(…, x5tS256)` adds `cnf.x5t#S256`. The module publishes it as a **test-jar**, which
+`service-producer`'s `MtlsIntegrationTest` uses. `src/test/resources/certs` holds two public
+certificates (no keys): all the validator needs.
 
 | `KidJwtDecoderTest` | Checks |
 |---|---|
@@ -86,6 +102,20 @@ publishes it as a **test-jar**, which `service-producer`'s `MtlsIntegrationTest`
 | `tokenWithoutExpIsRejected` | |
 | `encryptionKeyIsNeverUsedForSignatures` | `use: enc` key |
 | `unreachableIssuerIsAServerSideError` | `JwtException`, not `BadJwtException` |
+| `certificateBoundTokenPassesTheExtraValidatorOnItsCertificate` | bound token + its certificate → accepted; the validator sees `cnf` as a `Map` |
+| `extraValidatorFailureIsABadJwtWithItsDescription` | `JwtValidationException`, a `BadJwtException`, with the validator's description |
+| `extraValidatorRunsOnlyAfterTheSignatureIsVerified` | forged signature → rejected before the validator runs |
+
+| `CertificateBoundTokenValidatorTest` | Checks |
+|---|---|
+| `thumbprintIsBase64UrlSha256OfTheDerCertificateLikeOpenssl` | same value as the `openssl` pipeline in [20.10](../README.md#oauth2-rfc8705) |
+| `boundTokenOnTheConnectionOfItsCertificateIsValid` | |
+| `boundTokenOnAnotherCertificatesConnectionIsRejected` | mismatch message |
+| `boundTokenWithoutClientCertificateIsRejected` | |
+| `unboundTokenIsRejectedWhenBindingIsRequired`, `unboundTokenPassesWhenBindingIsOptional` | `required` = `true` / `false` |
+| `confirmationWithoutCertificateThumbprintIsRejected` | DPoP-only `cnf.jkt`; `cnf` that isn't an object |
+| `forCurrentRequestReadsTheVerifiedChainTomcatPutOnTheRequest` | `MockHttpServletRequest` with `jakarta.servlet.request.X509Certificate` |
+| `forCurrentRequestWithoutRequestOrCertificateFindsNoCertificate` | no request bound, or no attribute |
 
 [java-jwt]: https://github.com/auth0/java-jwt/tree/4.6.2
 [jwks-rsa]: https://github.com/auth0/jwks-rsa-java/tree/0.24.2

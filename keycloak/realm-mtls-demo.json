@@ -328,13 +328,18 @@
     },
     {
       "clientId": "service-consumer",
-      "name": "service-consumer → service-producer (client credentials)",
-      "description": "Used by the service-consumer application to call service-producer. Asks for scope greetings.read explicitly.",
+      "name": "service-consumer → service-producer (client credentials, RFC 8705)",
+      "description": "service-consumer calling service-producer. No secret: authenticates with its client certificate on :8543 (tls_client_auth) and gets tokens bound to it (cnf.x5t#S256). Asks for scope greetings.read.",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
-      "clientAuthenticatorType": "client-secret",
-      "secret": "service-consumer-secret",
+      "clientAuthenticatorType": "client-x509",
+      "attributes": {
+        "x509.subjectdn": "O=com.org,CN=service-consumer",
+        "x509.casubjectdn": "O=com.org,CN=mTLS Demo Root CA",
+        "x509.allow.regex.pattern.comparison": "false",
+        "tls.client.certificate.bound.access.tokens": "true"
+      },
       "standardFlowEnabled": false,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,

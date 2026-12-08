@@ -62,7 +62,10 @@ caller presents a client certificate that
 2. carries an allow-listed Common Name — `service-consumer` (checked by a servlet filter).
 
 Each greeting request must also carry a Keycloak access token for `service-producer` (`aud`) with
-scope `greetings.read`, checked by Spring Security ([4.2](#layers-of-checks)).
+scope `greetings.read`, checked by Spring Security ([4.2](#layers-of-checks)). The token must be
+**bound to the client certificate** of the same connection (RFC 8705): its `cnf.x5t#S256` claim is
+that certificate's SHA-256 thumbprint, so a copied token fails with any other certificate
+([root README, 20.10](../README.md#oauth2-rfc8705)).
 
 ```mermaid
 sequenceDiagram
@@ -80,7 +83,7 @@ sequenceDiagram
     T->>F: HTTP request + X509Certificate[]
     Note over F: CN ∈ allowed-client-cns?<br/>no → 403
     F->>S: request + Authorization: Bearer token
-    Note over S: signature by kid, iss, aud, exp?<br/>no → 401 · scope greetings.read? no → 403
+    Note over S: signature by kid, iss, aud, exp?<br/>cnf.x5t#35;S256 = thumbprint of the client cert?<br/>no → 401 · scope greetings.read? no → 403
     S->>G: GET /api/v1/greetings/{name}?lang=fr
     G->>DB: SELECT … FROM greeting_template WHERE language_code = 'fr'
     DB-->>G: 'Bonjour, %s !'
@@ -95,8 +98,8 @@ sequenceDiagram
 | **Spring Boot SSL bundle** (`spring.ssl.bundle.jks.service-producer`) | `application.yml` | One named bundle holds keystore + truststore + protocol options; the server references it via `server.ssl.bundle`. |
 | **`server.ssl.client-auth: need`** | `application.yml` | Makes Tomcat *require* a client cert; untrusted or missing certs fail in the handshake — no HTTP request is ever produced. |
 | **CN allow-list filter** | `filter/ClientCertificateFilter` | Transport trust ≠ authorization. Any cert from the CA passes TLS; only listed CNs reach the controller (others get `403`). Ordered before Spring Security. |
-| **OAuth 2.0 resource server** | `config/SecurityConfig` | Every greeting call also needs a Keycloak access token: `aud` = `service-producer`, scope `greetings.read`. `KidJwtDecoder` (module `oauth-jwt`) picks the verification key by the token's `kid`. Stateless, no CSRF (bearer tokens, no cookies). |
-| **[`@ConfigurationProperties`][ConfigurationProperties] record** | `config/MtlsProperties` | Immutable, type-safe binding of `mtls.allowed-client-cns`. |
+| **OAuth 2.0 resource server** | `config/SecurityConfig` | Every greeting call also needs a Keycloak access token: `aud` = `service-producer`, scope `greetings.read`. `KidJwtDecoder` (module `oauth-jwt`) picks the verification key by the token's `kid`; `CertificateBoundTokenValidator` accepts only tokens bound to the caller's certificate (RFC 8705), and the RFC 9728 metadata at `/.well-known/oauth-protected-resource` says so. Stateless, no CSRF (bearer tokens, no cookies). |
+| **[`@ConfigurationProperties`][ConfigurationProperties] record** | `config/MtlsProperties` | Immutable, type-safe binding of `mtls.allowed-client-cns` and `mtls.require-certificate-bound-tokens`. |
 | **Spring Data JDBC with a record entity** | `entites/GreetingTemplate`, `repository/GreetingTemplateRepository` | Zero-boilerplate read model; no JPA/Hibernate needed for a lookup table. |
 | **Flyway migrations** | `src/main/resources/db/migration` | Schema (`V1`) and seed data (`V2`) are versioned and applied on startup. |
 | **Jasypt `ENC(...)`** | `spring.datasource.password` | DB password is stored encrypted in YAML; decrypted in memory at startup with a master key supplied via env. |
@@ -150,6 +153,7 @@ is explained in [root README — PKI, keystores, TLS handshake](../README.md#pki
 | L4 / TLS | Tomcat + `client-auth: need` | no client cert, self-signed cert, cert from another CA, expired cert | handshake failure (`curl` exit 56, Java [`SSLHandshakeException`][SSLHandshakeException]) |
 | L7 / HTTP | `ClientCertificateFilter` | CA-signed cert whose CN is not in `mtls.allowed-client-cns` | `403 Forbidden` |
 | L7 / OAuth 2.0 | Spring Security + `KidJwtDecoder` | no token; bad signature or unknown `kid`; wrong `iss`/`aud`; expired | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
+| L7 / OAuth 2.0 | `CertificateBoundTokenValidator`, run by `KidJwtDecoder` | token without `cnf.x5t#S256`, or bound to another certificate (RFC 8705) | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
 | L7 / OAuth 2.0 | `SecurityConfig` | valid token without scope `greetings.read` | `403` (`insufficient_scope`) |
 
 Tomcat's check is standard X.509 path validation (JSSE) against `truststore.p12`. It walks the
@@ -387,7 +391,7 @@ encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibl
 |---|---|---|---|
 | `name` | path | — | Name to greet |
 | `lang` | query | `en` | `language_code` in `greeting_template` |
-| `Authorization` | header | — | `Bearer <access token>` from Keycloak with scope `greetings.read` |
+| `Authorization` | header | — | `Bearer <access token>` from Keycloak with scope `greetings.read`, bound to this connection's client certificate (RFC 8705) |
 
 **200**
 
@@ -405,13 +409,16 @@ encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibl
 | Status | When |
 |---|---|
 | `200` | Allowed client, valid token, language exists. `callerCn` comes from the certificate, `callerClientId` from the token's `azp` |
-| `401` | No token, or a token that fails validation (`WWW-Authenticate` says why) |
+| `401` | No token, a token that fails validation, or one not bound to this connection's client certificate (`WWW-Authenticate` says why) |
 | `403` | Trusted cert, CN not allow-listed. The body is Spring Boot's default error JSON (`application/json`), not a problem detail, because the filter rejects the request before Spring MVC. Also: valid token without scope `greetings.read` |
 | `404` | Unknown `lang` (`application/problem+json`, `detail`: `No greeting template for language 'xx'`) |
 | *(handshake failure)* | No / untrusted client certificate: TLS alert, no HTTP response |
 
 Actuator (a client cert is always required): `GET /actuator/health` accepts any CA-signed cert
 because it's exempt from the CN check. `GET /actuator/info` needs an allow-listed CN.
+`GET /.well-known/oauth-protected-resource` (RFC 9728) needs an allow-listed CN but no token. It
+names the Keycloak realm as authorization server, scope `greetings.read`, and
+`tls_client_certificate_bound_access_tokens: true`.
 
 <a id="configuration-reference"></a>
 ## <span style="color:hsl(30,80%,55%)">8. ⚙️ <a name="h-08-configuration-reference"><img src="images/icons/heading/README/08-configuration-reference.svg" height="36" align="middle" alt="Configuration reference"></a></span>
@@ -426,6 +433,7 @@ because it's exempt from the CN check. `GET /actuator/info` needs an allow-liste
 | `SSL_TRUSTSTORE_LOCATION` | `classpath:ssl/truststore.p12` | Same |
 | `KEYSTORE_PASSWORD` / `TRUSTSTORE_PASSWORD` | `changeit` | Store passwords |
 | `OAUTH_ISSUER_URI` | `http://localhost:8180/realms/mtls-demo` | Token issuer: `iss` must match; discovery + JWKS are read from here |
+| `MTLS_REQUIRE_CERTIFICATE_BOUND_TOKENS` | `true` | `false` also accepts tokens without `cnf`; bound tokens are still checked against the certificate |
 
 | Property | Value |
 |---|---|
@@ -434,13 +442,15 @@ because it's exempt from the CN check. `GET /actuator/info` needs an allow-liste
 | `spring.security.oauth2.resourceserver.jwt.audiences` | `service-producer` |
 | `server.ssl.client-auth` | `need` |
 | `mtls.allowed-client-cns` | `[service-consumer]` |
+| `mtls.require-certificate-bound-tokens` | `${MTLS_REQUIRE_CERTIFICATE_BOUND_TOKENS:true}` |
 
 <a id="running-locally"></a>
 ## <span style="color:hsl(200,80%,55%)">9. 🚀 <a name="h-09-running-locally"><img src="images/icons/heading/README/09-running-locally.svg" height="36" align="middle" alt="Running locally"></a></span>
 
 ```bash
 # from the repo root
-docker compose up -d --wait                      # PostgreSQL 19 on :5434, Keycloak on :8180
+docker compose up -d --wait                      # PostgreSQL 19 on :5434, Keycloak on :8180 and :8543 (mTLS)
+mvn install -DskipTests                          # first, and after oauth-jwt changes: the run below reads oauth-jwt from ~/.m2
 
 cd service-producer
 export JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key
@@ -454,14 +464,20 @@ create them first ([root README → Quick start](../README.md#quick-start), step
 
 ```bash
 cd certs/out                                     # at the repo root
-TOKEN=$(curl -s -u insomnia-client:insomnia-client-secret -d grant_type=client_credentials \
-  -d scope=greetings.read \
-  http://localhost:8180/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
+# service-consumer's token, fetched with the same certificate on Keycloak's mTLS port, so bound to it (RFC 8705)
+TOKEN=$(curl -s --cacert ca.crt --cert service-consumer.crt --key service-consumer.key \
+  -d grant_type=client_credentials -d client_id=service-consumer -d scope=greetings.read \
+  https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
 # allowed
 curl --cacert ca.crt --cert service-consumer.crt --key service-consumer.key \
      -H "Authorization: Bearer $TOKEN" "https://localhost:8443/api/v1/greetings/himansu?lang=fr"
 # 401 — right certificate, no token
 curl --cacert ca.crt --cert service-consumer.crt --key service-consumer.key \
+     -o /dev/null -w '%{http_code}\n' https://localhost:8443/api/v1/greetings/x
+# 401 — right certificate, token without cnf (insomnia-client logs in with a secret, so its token isn't bound)
+UNBOUND=$(curl -s -u insomnia-client:insomnia-client-secret -d grant_type=client_credentials -d scope=greetings.read \
+  http://localhost:8180/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
+curl --cacert ca.crt --cert service-consumer.crt --key service-consumer.key -H "Authorization: Bearer $UNBOUND" \
      -o /dev/null -w '%{http_code}\n' https://localhost:8443/api/v1/greetings/x
 # 403 — trusted CA, wrong CN (the token doesn't help)
 curl --cacert ca.crt --cert service-unknown.crt --key service-unknown.key -H "Authorization: Bearer $TOKEN" \
@@ -475,27 +491,31 @@ curl --cacert ca.crt https://localhost:8443/api/v1/greetings/x
 ## <span style="color:hsl(120,60%,45%)">10. 🧪 <a name="h-10-testing"><img src="images/icons/heading/README/10-testing.svg" height="36" align="middle" alt="Testing"></a></span>
 
 ```bash
-mvn -pl service-producer verify      # needs a Docker daemon (Testcontainers)
+mvn -pl service-producer -am verify  # needs a Docker daemon (Testcontainers); -am builds oauth-jwt too
 ```
 
 `MtlsIntegrationTest` starts the app on a random HTTPS port against a Testcontainers
 `postgres:19beta3` (Flyway applies V1/V2). It sets `jasypt.encryptor.password` itself, so no env var
 is needed. Keycloak isn't needed either: `FakeIssuer` (test-jar of [`oauth-jwt`](../oauth-jwt/README.md))
 serves a discovery document and a JWKS on a random port, the test points `issuer-uri` at it, and
-signs the tokens. So the real `KidJwtDecoder` fetches keys by `kid` over HTTP. Client identities
+signs the tokens, bound to the test client's certificate (`FakeIssuer#boundToken`, thumbprint taken
+from the test keystore). So the real `KidJwtDecoder` fetches keys by `kid` over HTTP. Client identities
 come from `src/test/resources/ssl`, and the main `truststore.p12` doubles as the clients'
 truststore. Because the class name ends in `Test`, Surefire runs it in the `test` phase, so
 `mvn test` needs Docker as well. It asserts:
 
 | Test | Client identity | Token | Expected |
 |---|---|---|---|
-| `allowListedClientReceivesGreetingFromDatabase` | `service-consumer` | valid, `greetings.read` | `200`, `"Bonjour, mtls !"` from DB, `callerClientId` |
-| `unknownLanguageIsNotFound` | `service-consumer` | valid | `404` |
-| `trustedButNotAllowListedClientIsForbidden` | `service-unknown` | valid | `403` |
+| `allowListedClientReceivesGreetingFromDatabase` | `service-consumer` | bound, `greetings.read` | `200`, `"Bonjour, mtls !"` from DB, `callerClientId` |
+| `unknownLanguageIsNotFound` | `service-consumer` | bound | `404` |
+| `trustedButNotAllowListedClientIsForbidden` | `service-unknown` | bound to `service-consumer` | `403` |
 | `missingAccessTokenIsUnauthorized` | `service-consumer` | none | `401` |
-| `tokenWithoutGreetingsScopeIsForbidden` | `service-consumer` | scope `profile` | `403` |
+| `tokenWithoutGreetingsScopeIsForbidden` | `service-consumer` | bound, scope `profile` | `403` |
 | `tokenForAnotherAudienceIsUnauthorized` | `service-consumer` | `aud` = `service-consumer` | `401` |
 | `tokenWithUnknownKidIsUnauthorized` | `service-consumer` | `kid` not in the JWKS | `401` |
+| `unboundBearerTokenIsUnauthorized` | `service-consumer` | valid, but no `cnf` | `401`, `not certificate-bound`, `resource_metadata` in `WWW-Authenticate` |
+| `tokenBoundToAnotherCertificateIsUnauthorized` | `service-consumer` | bound to `service-unknown`'s certificate | `401`, `does not match the cnf claim` |
+| `protectedResourceMetadataAdvertisesCertificateBoundTokens` | `service-consumer` | none | RFC 9728 document: `resource`, `authorization_servers`, `scopes_supported`, `bearer_methods_supported`, `tls_client_certificate_bound_access_tokens: true` |
 | `healthNeedsNeitherTokenNorAllowListedCn` | `service-unknown` | none | `200` |
 | `handshakeFailsWithoutClientCertificate` | none | — | [`ResourceAccessException`][ResourceAccessException] (TLS) |
 
@@ -510,8 +530,8 @@ service-producer
     │   ├── java/com/org/mtls/producer
     │   │   ├── ProducerApplication.java
     │   │   ├── config
-    │   │   │   ├── MtlsProperties.java           mtls.allowed-client-cns
-    │   │   │   └── SecurityConfig.java           OAuth 2.0 resource server, KidJwtDecoder bean
+    │   │   │   ├── MtlsProperties.java           mtls.allowed-client-cns, mtls.require-certificate-bound-tokens
+    │   │   │   └── SecurityConfig.java           OAuth 2.0 resource server: KidJwtDecoder + RFC 8705 binding, RFC 9728 metadata
     │   │   ├── controller
     │   │   │   └── GreetingController.java       GET /api/v1/greetings/{name}
     │   │   ├── dto
@@ -544,8 +564,9 @@ service-producer
 - Consider short-lived certs (cert-manager, Vault PKI, SPIFFE/SPIRE) and enabling
   `spring.ssl.bundle.jks.*.reload-on-update` with file-based stores for hot rotation.
 - For richer authorization map the CN to roles with Spring Security's `x509()` support.
-- Bind tokens to the client certificate (RFC 8705, `cnf.x5t#S256`) so a stolen token is useless
-  without the client's key, and fetch the JWKS over HTTPS.
+- Tokens are bound to the client certificate (RFC 8705, `cnf.x5t#S256`), so the service must see
+  the client certificate itself. Behind a TLS-terminating gateway or mesh, have the proxy forward
+  the verified certificate, and accept it only from the proxy. Fetch the JWKS over HTTPS.
 
 <a id="qa"></a>
 ## <span style="color:hsl(190,80%,50%)">13. ❓ <a name="h-13-q-a"><img src="images/icons/heading/README/13-q-a.svg" height="36" align="middle" alt="Q&amp;A"></a></span>

@@ -40,11 +40,12 @@ public class ProducerFeignConfiguration {
     }
 
     /**
-     * Adds {@code Authorization: Bearer <token>} to every call. The token comes from Keycloak's token
-     * endpoint (client credentials grant, {@code service-consumer} / its secret, scope
+     * Adds {@code Authorization: Bearer <token>} to every call. The token comes from Keycloak's mTLS token
+     * endpoint (client credentials grant, {@code service-consumer} authenticated by its certificate, scope
      * {@code greetings.read}) and is cached by the manager until shortly before it expires.
      * So each request to the producer carries two credentials: the client certificate on the TLS
-     * connection and this access token in the HTTP request.
+     * connection and this access token in the HTTP request — and the token names the certificate
+     * ({@code cnf.x5t#S256}, RFC 8705), so it only works on a connection made with that certificate.
      */
     @Bean
     RequestInterceptor producerBearerTokenInterceptor(

@@ -98,6 +98,15 @@ public final class FakeIssuer implements AutoCloseable {
         return token(kid, builder -> builder.withClaim("azp", clientId).withAudience(audience).withClaim("scope", scope));
     }
 
+    /**
+     * A token bound to a client certificate (RFC 8705 section 3.1), as Keycloak issues it when the client
+     * fetched it over mTLS: {@code cnf.x5t#S256} = the certificate's SHA-256 thumbprint.
+     */
+    public String boundToken(String kid, String clientId, String audience, String scope, String x5tS256) {
+        return token(kid, builder -> builder.withClaim("azp", clientId).withAudience(audience).withClaim("scope", scope)
+                .withClaim("cnf", Map.of("x5t#S256", x5tS256)));
+    }
+
     /** Same, with full control over the claims; issuer, kid, sub, iat and a 5-minute exp are preset. */
     public String token(String kid, Consumer<JWTCreator.Builder> customizer) {
         return sign(kid, published.get(kid), customizer);

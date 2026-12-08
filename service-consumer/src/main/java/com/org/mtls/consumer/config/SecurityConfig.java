@@ -1,5 +1,6 @@
 package com.org.mtls.consumer.config;
 
+import com.org.mtls.jwt.CertificateBoundTokenValidator;
 import com.org.mtls.jwt.KidJwtDecoder;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,12 +27,18 @@ public class SecurityConfig {
     /**
      * Replaces Boot's Nimbus decoder: Auth0 java-jwt + jwks-rsa — the token's {@code kid} picks the
      * key from the issuer's JWKS (see {@link KidJwtDecoder}). Issuer and audience stay in the usual Boot properties.
+     *
+     * <p>RFC 8705, as Spring's default validators do it: plain bearer tokens pass, a certificate-bound one
+     * ({@code cnf.x5t#S256}) must match the caller's client certificate. Port 9443 asks for none, so a bound
+     * token is rejected here: nothing would prove its sender holds the key it was bound to.
      */
     @Bean
     JwtDecoder jwtDecoder(
             @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuer,
             @Value("${spring.security.oauth2.resourceserver.jwt.audiences}") List<String> audiences) {
-        return KidJwtDecoder.forIssuer(issuer, audiences);
+        KidJwtDecoder decoder = KidJwtDecoder.forIssuer(issuer, audiences);
+        decoder.setJwtValidator(CertificateBoundTokenValidator.forCurrentRequest(false));
+        return decoder;
     }
 
     @Bean

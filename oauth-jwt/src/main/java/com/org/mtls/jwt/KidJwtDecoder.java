@@ -25,12 +25,17 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.jwt.JwtValidationException;
 import org.springframework.web.client.RestClient;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
@@ -48,7 +53,9 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>java-jwt verifies the signature, {@code iss}, {@code exp}/{@code nbf} (with clock skew) and that
  *       {@code exp} is present; this class checks that {@code aud} names one of our audiences;</li>
  *   <li>the header and payload JSON (parsed with Jackson) become a Spring {@link Jwt}, so
- *       {@code scope} → {@code SCOPE_*} authorities and {@code @AuthenticationPrincipal Jwt} work as usual.</li>
+ *       {@code scope} → {@code SCOPE_*} authorities and {@code @AuthenticationPrincipal Jwt} work as usual;</li>
+ *   <li>the {@linkplain #setJwtValidator extra validator}, if set, checks that {@link Jwt} — for example
+ *       {@link CertificateBoundTokenValidator}: {@code cnf.x5t#S256} must match the client certificate (RFC 8705).</li>
  * </ol>
  * A bad token is a {@link BadJwtException}: the resource server answers {@code 401} with
  * {@code WWW-Authenticate: Bearer error="invalid_token"}. Keycloak being unreachable is a plain
@@ -65,6 +72,7 @@ public class KidJwtDecoder implements JwtDecoder {
     private final long leewaySeconds;
     private final Clock clock;
     private final JsonMapper json = JsonMapper.builder().build();
+    private OAuth2TokenValidator<Jwt> jwtValidator = jwt -> OAuth2TokenValidatorResult.success();
 
     public KidJwtDecoder(String issuer, Collection<String> audiences, JwkProvider keys, Duration clockSkew, Clock clock) {
         this.issuer = issuer;
@@ -78,6 +86,15 @@ public class KidJwtDecoder implements JwtDecoder {
     public static KidJwtDecoder forIssuer(String issuer, Collection<String> audiences) {
         IssuerJwkProvider keys = new IssuerJwkProvider(issuer, RestClient.create(), 10, Duration.ofHours(10), 10);
         return new KidJwtDecoder(issuer, audiences, keys, Duration.ofSeconds(60), Clock.systemUTC());
+    }
+
+    /**
+     * Checks run on the verified token after signature, {@code iss}, {@code exp} and {@code aud}, like
+     * {@code NimbusJwtDecoder#setJwtValidator}. A failure becomes a {@link JwtValidationException}
+     * (a {@link BadJwtException}: {@code 401 invalid_token}) carrying the validator's description.
+     */
+    public void setJwtValidator(OAuth2TokenValidator<Jwt> jwtValidator) {
+        this.jwtValidator = Objects.requireNonNull(jwtValidator, "jwtValidator");
     }
 
     @Override
@@ -115,10 +132,17 @@ public class KidJwtDecoder implements JwtDecoder {
             throw new BadJwtException("The aud claim is not valid");
         }
 
-        return Jwt.withTokenValue(token)
+        Jwt jwt = Jwt.withTokenValue(token)
                 .headers(h -> h.putAll(parse(verified.getHeader())))
                 .claims(c -> c.putAll(toSpringClaims(parse(verified.getPayload()))))
                 .build();
+
+        OAuth2TokenValidatorResult result = jwtValidator.validate(jwt);
+        if (result.hasErrors()) {
+            Collection<OAuth2Error> errors = result.getErrors();
+            throw new JwtValidationException(errors.iterator().next().getDescription(), errors);
+        }
+        return jwt;
     }
 
     private Jwk signingKey(String kid) {

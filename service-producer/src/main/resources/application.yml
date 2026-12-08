@@ -56,6 +56,10 @@ jasypt:
 mtls:
   allowed-client-cns:
     - service-consumer
+  # RFC 8705 section 3: accept only access tokens bound to the client certificate of the connection
+  # (cnf.x5t#S256 = SHA-256 thumbprint of that certificate). false: plain bearer tokens pass too,
+  # but a token that is bound must still match.
+  require-certificate-bound-tokens: ${MTLS_REQUIRE_CERTIFICATE_BOUND_TOKENS:true}
 
 management:
   endpoints:

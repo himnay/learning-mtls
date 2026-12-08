@@ -10,7 +10,7 @@
       "parentId": null,
       "name": "learning-mtls",
       "scope": "collection",
-      "description": "Mutual-TLS + OAuth 2.0 demo: service-consumer (:9443, one-way TLS, bearer token) calls service-producer (:8443, client-auth=need, bearer token) with its client certificate and a client-credentials token from Keycloak (:8180, realm `mtls-demo`).\n\n**Tokens are fetched for you.** Requests that need one use an environment variable (`helloToken`, `greetingsToken`, `adminToken`, …) that chains to a token request in the *Keycloak* folders and re-sends it once the cached response is older than 240 s (tokens live 300 s). Start Keycloak first: `docker compose up -d` (root README → 20).\n\nCertificates are not part of an Insomnia import. Set them once via the collection sidebar → **Certificates**:\n\n1. **Add CA Certificate** → `<repo>/insomnia-certs/ca.crt` (root README → 19.2) — do this before sending any request\n2. **Add Client Certificate** → Host `localhost:8443`, PFX or PKCS12 `<repo>/service-consumer/src/main/resources/ssl/service-consumer-keystore.p12`, Passphrase `changeit`\n3. **Add Client Certificate** → Host `127.0.0.1:8443`, PFX or PKCS12 `<repo>/service-producer/src/test/resources/ssl/service-unknown-keystore.p12`, Passphrase `changeit`\n\nKeycloak runs on plain HTTP in this demo, so it needs no certificate."
+      "description": "Mutual-TLS + OAuth 2.0 demo: service-consumer (:9443, one-way TLS, bearer token) calls service-producer (:8443, client-auth=need, bearer token) with its client certificate and a client-credentials token from Keycloak (realm `mtls-demo`). RFC 8705: service-consumer gets that token from Keycloak's mTLS listener (:8543), authenticated by its certificate instead of a secret, and the token is bound to the certificate (`cnf.x5t#S256`); everything else uses Keycloak's plain-HTTP :8180.\n\n**Tokens are fetched for you.** Requests that need one use an environment variable (`helloToken`, `greetingsToken`, `adminToken`, …) that chains to a token request in the *Keycloak* folders and re-sends it once the cached response is older than 240 s (tokens live 300 s). Start Keycloak first: `docker compose up -d` (root README → 20).\n\nCertificates are not part of an Insomnia import. Set them once via the collection sidebar → **Certificates**:\n\n1. **Add CA Certificate** → `<repo>/insomnia-certs/ca.crt` (root README → 19.2) — do this before sending any request\n2. **Add Client Certificate** → Host `localhost:8443`, PFX or PKCS12 `<repo>/service-consumer/src/main/resources/ssl/service-consumer-keystore.p12`, Passphrase `changeit`\n3. **Add Client Certificate** → Host `127.0.0.1:8443`, PFX or PKCS12 `<repo>/service-producer/src/test/resources/ssl/service-unknown-keystore.p12`, Passphrase `changeit`\n4. **Add Client Certificate** → Host `localhost:8543`, the same `service-consumer-keystore.p12` as in step 2, Passphrase `changeit`. Keycloak binds `consumerToken` to this certificate, so the producer accepts it only from the certificate configured for `localhost:8443`: use the same file for both hosts.\n\nKeycloak's :8180 is plain HTTP and needs no certificate."
     },
     {
       "_id": "env_base",
@@ -25,13 +25,14 @@
         "realm": "mtls-demo",
         "realmUrl": "{{ _.keycloakUrl }}/realms/{{ _.realm }}",
         "oidcUrl": "{{ _.realmUrl }}/protocol/openid-connect",
+        "keycloakMtlsUrl": "https://localhost:8543",
+        "oidcMtlsUrl": "{{ _.keycloakMtlsUrl }}/realms/{{ _.realm }}/protocol/openid-connect",
         "adminUrl": "{{ _.keycloakUrl }}/admin/realms/{{ _.realm }}",
         "kcAdminUsername": "admin",
         "kcAdminPassword": "admin",
         "insomniaClientId": "insomnia-client",
         "insomniaClientSecret": "insomnia-client-secret",
         "consumerClientId": "service-consumer",
-        "consumerClientSecret": "service-consumer-secret",
         "producerClientId": "service-producer",
         "producerClientSecret": "service-producer-secret",
         "untrustedClientId": "untrusted-client",
@@ -168,7 +169,7 @@
       "_type": "request_group",
       "parentId": "wrk_learning_mtls",
       "name": "service-producer — mTLS as service-consumer + bearer token (localhost:8443)",
-      "description": "Uses the client certificate configured for host `localhost:8443`: `service-consumer-keystore.p12`, CN `service-consumer`, which is allow-listed — plus `greetingsToken` (insomnia-client asking for scope `greetings.read`, which adds aud `service-producer`).",
+      "description": "Uses the client certificate configured for host `localhost:8443`: `service-consumer-keystore.p12`, CN `service-consumer`, which is allow-listed — plus `consumerToken`: service-consumer's own token, fetched from Keycloak's mTLS endpoint with the same certificate and therefore bound to it (`cnf.x5t#S256`, RFC 8705). The producer accepts only certificate-bound tokens: `greetingsToken` gets `401` here (folder *OAuth 2.0 — rejected tokens*).",
       "metaSortKey": 200
     },
     {
@@ -176,12 +177,12 @@
       "_type": "request",
       "parentId": "fld_producer_allowed",
       "name": "GET — Greeting (fr)",
-      "description": "Expected: `200` — `Bonjour, himansu !` read from PostgreSQL, `callerCn` = `service-consumer` (certificate), `callerClientId` = `insomnia-client` (token).",
+      "description": "Expected: `200` — `Bonjour, himansu !` read from PostgreSQL, `callerCn` = `service-consumer` (certificate), `callerClientId` = `service-consumer` (token).",
       "method": "GET",
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu?lang=fr",
       "authentication": {
         "type": "bearer",
-        "token": "{{ _.greetingsToken }}",
+        "token": "{{ _.consumerToken }}",
         "prefix": "",
         "disabled": false
       },
@@ -197,7 +198,7 @@
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu",
       "authentication": {
         "type": "bearer",
-        "token": "{{ _.greetingsToken }}",
+        "token": "{{ _.consumerToken }}",
         "prefix": "",
         "disabled": false
       },
@@ -208,7 +209,7 @@
       "_type": "request",
       "parentId": "fld_producer_allowed",
       "name": "GET — Greeting with service-consumer's own token",
-      "description": "Replays exactly what service-consumer sends: its certificate and a token from its own client credentials. Expected: `200`, `callerClientId` = `service-consumer`.",
+      "description": "Replays exactly what service-consumer sends: its certificate, and a token from its own client credentials bound to that certificate. Expected: `200`, `callerClientId` = `service-consumer`. A copy of the token sent with any other certificate, even one with the same CN, gets `401`.",
       "method": "GET",
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu?lang=hi",
       "authentication": {
@@ -229,7 +230,7 @@
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu?lang=xx",
       "authentication": {
         "type": "bearer",
-        "token": "{{ _.greetingsToken }}",
+        "token": "{{ _.consumerToken }}",
         "prefix": "",
         "disabled": false
       },
@@ -256,6 +257,16 @@
       "metaSortKey": 206
     },
     {
+      "_id": "req_producer_resource_metadata",
+      "_type": "request",
+      "parentId": "fld_producer_allowed",
+      "name": "GET — OAuth protected resource metadata (RFC 9728)",
+      "description": "Expected: `200` with `authorization_servers` = the Keycloak realm, `scopes_supported` = `[greetings.read]` and `tls_client_certificate_bound_access_tokens: true`: this API takes RFC 8705 certificate-bound tokens. The `resource_metadata` parameter of every `WWW-Authenticate: Bearer` challenge points here.",
+      "method": "GET",
+      "url": "{{ _.producerUrl }}/.well-known/oauth-protected-resource",
+      "metaSortKey": 207
+    },
+    {
       "_id": "fld_producer_unknown",
       "_type": "request_group",
       "parentId": "wrk_learning_mtls",
@@ -273,7 +284,7 @@
       "url": "{{ _.producerUrlAsUnknown }}/api/v1/greetings/himansu",
       "authentication": {
         "type": "bearer",
-        "token": "{{ _.greetingsToken }}",
+        "token": "{{ _.consumerToken }}",
         "prefix": "",
         "disabled": false
       },
@@ -317,7 +328,7 @@
       "url": "{{ _.producerUrl }}/api/v1/greetings/himansu",
       "authentication": {
         "type": "bearer",
-        "token": "{{ _.greetingsToken }}",
+        "token": "{{ _.consumerToken }}",
         "prefix": "",
         "disabled": false
       },
@@ -328,7 +339,7 @@
       "_type": "request_group",
       "parentId": "wrk_learning_mtls",
       "name": "OAuth 2.0 — rejected tokens (401 / 403)",
-      "description": "Right certificate, wrong token. A `401` carries a `WWW-Authenticate: Bearer error=\"invalid_token\"` header saying why (missing, bad signature, expired, wrong `aud`); a `403` means the token is valid but lacks the scope (`error=\"insufficient_scope\"`).",
+      "description": "Right certificate, wrong token. A `401` carries a `WWW-Authenticate: Bearer error=\"invalid_token\"` header saying why (missing, bad signature, expired, wrong `aud`, not bound to the client certificate); a `403` means the token is valid but lacks the scope (`error=\"insufficient_scope\"`).",
       "metaSortKey": 500
     },
     {
@@ -398,6 +409,22 @@
         "disabled": false
       },
       "metaSortKey": 505
+    },
+    {
+      "_id": "req_oauth_producer_unbound_token",
+      "_type": "request",
+      "parentId": "fld_oauth_failures",
+      "name": "GET — Producer with an unbound token (401, RFC 8705)",
+      "description": "`greetingsToken` has the right aud and scope, but insomnia-client got it with a secret, so it has no `cnf` claim. The producer accepts only certificate-bound tokens. Expected: `401`, `WWW-Authenticate: Bearer error=\"invalid_token\", error_description=\"Access token is not certificate-bound (no cnf claim); this resource accepts only RFC 8705 tokens\"`.",
+      "method": "GET",
+      "url": "{{ _.producerUrl }}/api/v1/greetings/himansu",
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.greetingsToken }}",
+        "prefix": "",
+        "disabled": false
+      },
+      "metaSortKey": 506
     },
     {
       "_id": "fld_kc_discovery",
@@ -503,7 +530,7 @@
       "_type": "request",
       "parentId": "fld_kc_cc",
       "name": "POST — insomnia-client + scope greetings.read",
-      "description": "Asks for the optional scope `greetings.read` too. Token: scope `hello.read greetings.read`, aud `[service-producer, service-consumer]`. Feeds `greetingsToken`.",
+      "description": "Asks for the optional scope `greetings.read` too. Token: scope `hello.read greetings.read`, aud `[service-producer, service-consumer]`. Feeds `greetingsToken`. insomnia-client authenticates with a secret, so the token is not certificate-bound (no `cnf`): service-producer rejects it (`401`), service-consumer accepts it.",
       "method": "POST",
       "url": "{{ _.oidcUrl }}/token",
       "body": {
@@ -539,16 +566,20 @@
       "_id": "req_kc_cc_consumer",
       "_type": "request",
       "parentId": "fld_kc_cc",
-      "name": "POST — service-consumer + greetings.read (Basic auth)",
-      "description": "Exactly the request service-consumer makes before calling the producer: client authentication `client_secret_basic` (`Authorization: Basic base64(id:secret)`). Feeds `consumerToken`.",
+      "name": "POST — service-consumer + greetings.read (mTLS client auth, RFC 8705)",
+      "description": "Exactly the request service-consumer makes before calling the producer: client authentication `tls_client_auth`. No secret and no `Authorization` header: `client_id` in the form, the client certificate for host `localhost:8543` in the handshake. Keycloak checks its subject DN (`O=com.org,CN=service-consumer`) and binds the token to it: the payload has `cnf.x5t#S256`, the SHA-256 thumbprint of that certificate. Feeds `consumerToken`.",
       "method": "POST",
-      "url": "{{ _.oidcUrl }}/token",
+      "url": "{{ _.oidcMtlsUrl }}/token",
       "body": {
         "mimeType": "application/x-www-form-urlencoded",
         "params": [
           {
             "name": "grant_type",
             "value": "client_credentials"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.consumerClientId }}"
           },
           {
             "name": "scope",
@@ -562,14 +593,40 @@
           "value": "application/x-www-form-urlencoded"
         }
       ],
-      "authentication": {
-        "type": "basic",
-        "username": "{{ _.consumerClientId }}",
-        "password": "{{ _.consumerClientSecret }}",
-        "useISO88591": false,
-        "disabled": false
-      },
       "metaSortKey": 703
+    },
+    {
+      "_id": "req_kc_cc_consumer_plain_http",
+      "_type": "request",
+      "parentId": "fld_kc_cc",
+      "name": "POST — service-consumer on plain HTTP :8180 (401, no certificate)",
+      "description": "The same form on the plain-HTTP token endpoint: there is no TLS handshake, so no certificate, and service-consumer has no secret. Expected: `401` `{\"error\":\"invalid_client\",\"error_description\":\"Invalid client or Invalid client credentials\"}`.",
+      "method": "POST",
+      "url": "{{ _.oidcUrl }}/token",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          {
+            "name": "grant_type",
+            "value": "client_credentials"
+          },
+          {
+            "name": "client_id",
+            "value": "{{ _.consumerClientId }}"
+          },
+          {
+            "name": "scope",
+            "value": "greetings.read"
+          }
+        ]
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/x-www-form-urlencoded"
+        }
+      ],
+      "metaSortKey": 703.5
     },
     {
       "_id": "req_kc_cc_untrusted",
@@ -933,12 +990,16 @@
       "_type": "request",
       "parentId": "fld_kc_token_mgmt",
       "name": "POST — Introspect helloToken as service-consumer",
-      "description": "RFC 7662, the alternative to local JWT validation: ask Keycloak. service-consumer is in the token's `aud` → `{\"active\": true, …}`.",
+      "description": "RFC 7662, the alternative to local JWT validation: ask Keycloak. service-consumer authenticates as on the token endpoint: `tls_client_auth` on `localhost:8543` (client certificate, `client_id` in the form). It is in the token's `aud` → `{\"active\": true, …}`.",
       "method": "POST",
-      "url": "{{ _.oidcUrl }}/token/introspect",
+      "url": "{{ _.oidcMtlsUrl }}/token/introspect",
       "body": {
         "mimeType": "application/x-www-form-urlencoded",
         "params": [
+          {
+            "name": "client_id",
+            "value": "{{ _.consumerClientId }}"
+          },
           {
             "name": "token",
             "value": "{{ _.helloToken }}"
@@ -955,13 +1016,6 @@
           "value": "application/x-www-form-urlencoded"
         }
       ],
-      "authentication": {
-        "type": "basic",
-        "username": "{{ _.consumerClientId }}",
-        "password": "{{ _.consumerClientSecret }}",
-        "useISO88591": false,
-        "disabled": false
-      },
       "metaSortKey": 901
     },
     {

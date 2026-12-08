@@ -75,6 +75,7 @@
     - 20.7 [Status codes — 401 vs 403](#oauth2-status-codes)
     - 20.8 [Keycloak endpoints in Insomnia](#oauth2-insomnia)
     - 20.9 [Gotchas found while building this](#oauth2-gotchas)
+    - 20.10 [RFC 8705 — mTLS client authentication and certificate-bound tokens](#oauth2-rfc8705)
 
 <a id="overview"></a>
 ## <span style="color:hsl(278,80%,58%)">1. 🎯 <a name="h-01-overview"><img src="images/icons/heading/README/01-overview.svg" height="36" align="middle" alt="Overview"></a></span>
@@ -87,7 +88,9 @@ encrypted in configuration.
 On top of the certificates, every API call carries an **OAuth 2.0 access token** from Keycloak.
 The consumer gets its own with the **client credentials** grant before calling the producer, and
 both services validate tokens by looking up the token's `kid` in Keycloak's JWKS
-([section 20](#oauth2)).
+([section 20](#oauth2)). The consumer's token follows **RFC 8705**: Keycloak authenticates the
+consumer by its client certificate instead of a secret and **binds the token to that certificate**,
+so the producer rejects a copy of the token sent with any other certificate ([20.10](#oauth2-rfc8705)).
 
 Just want to run it? Jump to [Quick start](#quick-start).
 
@@ -96,8 +99,8 @@ flowchart LR
     curl -- "HTTPS (one-way TLS)<br/>Bearer token · hello.read" --> C["service-consumer<br/>:9443"]
     C -- "mTLS · TLS 1.3<br/>client cert CN=service-consumer<br/>Bearer token · greetings.read" --> P["service-producer<br/>:8443 · client-auth=need"]
     P -- "JDBC · password = ENC(...)" --> DB[("PostgreSQL 19<br/>:5434")]
-    curl -. "client_credentials" .-> K["Keycloak 26.8<br/>:8180 · realm mtls-demo"]
-    C -. "client_credentials<br/>+ JWKS by kid" .-> K
+    curl -. "client_credentials" .-> K["Keycloak 26.8 · realm mtls-demo<br/>:8180 HTTP · :8543 HTTPS + client cert"]
+    C -. "client_credentials over mTLS (:8543)<br/>token bound to its cert<br/>+ JWKS by kid" .-> K
     P -. "JWKS by kid" .-> K
 ```
 
@@ -307,12 +310,14 @@ the consumer's SSL bundle. Wire-level details (key exchange, key schedule) are i
 
 34. **The producer API call.** `GET /api/v1/greetings/himansu?lang=fr`, AES-GCM-encrypted, with the
     consumer's own token (`Authorization: Bearer`, scope `greetings.read`, `aud` service-producer,
-    fetched from Keycloak with client credentials and cached). In the producer the checks run in
-    this order:
+    fetched from Keycloak's mTLS endpoint with client credentials, bound to the consumer's
+    certificate, and cached). In the producer the checks run in this order:
     1. TLS already proved *who* the caller is (steps 32–33);
     2. `ClientCertificateFilter` reads the CN of the verified leaf and checks it is in
        `mtls.allowed-client-cns` — an unknown CN gets `403` even with a valid token;
-    3. Spring Security checks the token (signature by `kid`, `iss`, `aud`, `exp`, scope);
+    3. Spring Security checks the token (signature by `kid`, `iss`, `aud`, `exp`), then that its
+       `cnf.x5t#S256` is the SHA-256 thumbprint of the certificate from steps 30–33 (RFC 8705,
+       [20.10](#oauth2-rfc8705)), then the scope;
     4. the greeting template is read from PostgreSQL.
 35. **The producer answers `200`.** `callerCn` is the CN from the client certificate (proof of
     step 30–33), `callerClientId` the `azp` of the consumer's token.
@@ -327,9 +332,10 @@ the consumer's SSL bundle. Wire-level details (key exchange, key schedule) are i
 |---|---|---|---|---|---|
 | service-consumer | `GET /api/v1/hello/{name}?lang={code}` | one-way TLS, `:9443` | not asked for | scope `hello.read` (`aud` service-consumer) | `HelloResponse`: `consumer`, `callerClientId`, `upstream` (the producer's greeting) |
 | service-consumer | `GET /actuator/health`, `/actuator/info`, `/.well-known/oauth-protected-resource` | one-way TLS | not asked for | none | status, build info, RFC 9728 metadata |
-| service-producer | `GET /api/v1/greetings/{name}?lang={code}` | mTLS, `:8443` | required, CN allow-listed | scope `greetings.read` (`aud` service-producer) | `Greeting`: `message`, `language`, `servedBy`, `callerCn`, `callerClientId`, `timestamp` |
+| service-producer | `GET /api/v1/greetings/{name}?lang={code}` | mTLS, `:8443` | required, CN allow-listed | scope `greetings.read` (`aud` service-producer), bound to the client certificate (RFC 8705) | `Greeting`: `message`, `language`, `servedBy`, `callerCn`, `callerClientId`, `timestamp` |
 | service-producer | `GET /actuator/health` | mTLS | required, any CN from the CA | none | status |
 | service-producer | `GET /actuator/info` | mTLS | required, CN allow-listed | none | build info |
+| service-producer | `GET /.well-known/oauth-protected-resource` | mTLS | required, CN allow-listed | none | RFC 9728 metadata, `tls_client_certificate_bound_access_tokens: true` |
 
 Seeded languages: `en`, `fr`, `es`, `de`, `hi`; any other `lang` gives `404`. Full status codes are in
 the module READMEs ([consumer](service-consumer/README.md#api), [producer](service-producer/README.md#api)).
@@ -361,10 +367,11 @@ Three things the diagram makes visible:
 | Module | Role | Docs |
 |----|----|----|
 | [`service-producer`](service-producer) | mTLS server; reads greetings from PostgreSQL; CN allow-list; Jasypt-encrypted DB password; OAuth 2.0 resource server (scope `greetings.read`) | [README](service-producer/README.md) |
-| [`service-consumer`](service-consumer) | mTLS client; calls the producer with its client cert via an OpenFeign client ([`@FeignClient`][FeignClient]) on the SSL bundle, plus a client-credentials token; resource server for its own API (scope `hello.read`) | [README](service-consumer/README.md) |
-| [`oauth-jwt`](oauth-jwt) | Library: `KidJwtDecoder` — validates access tokens with Auth0 java-jwt, key picked by `kid` from the JWKS via jwks-rsa | [README](oauth-jwt/README.md) |
-| `docker-compose.yml` | PostgreSQL `19beta3` for the producer (host port 5434); Keycloak `26.8.2` (host port 8180) | [20.2](#oauth2-keycloak) |
+| [`service-consumer`](service-consumer) | mTLS client; calls the producer with its client cert via an OpenFeign client ([`@FeignClient`][FeignClient]) on the SSL bundle, plus a client-credentials token bound to that certificate (RFC 8705); resource server for its own API (scope `hello.read`) | [README](service-consumer/README.md) |
+| [`oauth-jwt`](oauth-jwt) | Library: `KidJwtDecoder` — validates access tokens with Auth0 java-jwt, key picked by `kid` from the JWKS via jwks-rsa; `CertificateBoundTokenValidator` — RFC 8705 check of `cnf.x5t#S256` against the client certificate | [README](oauth-jwt/README.md) |
+| `docker-compose.yml` | PostgreSQL `19beta3` for the producer (host port 5434); Keycloak `26.8.2` (host ports 8180 HTTP, 8543 HTTPS with client certificates) | [20.2](#oauth2-keycloak) |
 | [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) | Realm `mtls-demo`: clients, scopes, demo user — imported on Keycloak's first start | [20.3](#oauth2-realm) |
+| `keycloak/tls/`, [`keycloak/generate-certs.sh`](keycloak/generate-certs.sh) | Keycloak's HTTPS keystore and the truststore that checks client certificates, both from the demo CA | [20.10](#oauth2-rfc8705) |
 | `certs/out/` (git-ignored) | Shared root CA (`ca.key`, `ca.crt`) + PEM copies for `curl` / `openssl`. Written by the generate scripts, or extracted from the committed stores ([Quick start](#quick-start)) | — |
 | [`insomnia-certs/ca.crt`](insomnia-certs/ca.crt) | The demo CA certificate (public), for Insomnia's CA setting ([Insomnia collection](#insomnia)) | — |
 
@@ -396,6 +403,7 @@ Each module owns a script next to its stores:
 |---|---|
 | `service-producer/src/main/resources/ssl/generate-certs.sh` | `main/…/ssl/service-producer-keystore.p12`, `main/…/ssl/truststore.p12`, `test/…/ssl/service-consumer-keystore.p12`, `test/…/ssl/service-unknown-keystore.p12` |
 | `service-consumer/src/main/resources/ssl/generate-certs.sh` | `main/…/ssl/service-consumer-keystore.p12`, `main/…/ssl/truststore.p12` |
+| `keycloak/generate-certs.sh` | `keycloak/tls/keycloak-keystore.p12`, `keycloak/tls/truststore.p12` (Keycloak's HTTPS port `8543`, [20.10](#oauth2-rfc8705)) |
 
 ```mermaid
 flowchart TB
@@ -407,16 +415,20 @@ flowchart TB
     PS --> P1["main: service-producer-keystore.p12<br/>main: truststore.p12"]
     PS --> P2["test: service-consumer-keystore.p12<br/>test: service-unknown-keystore.p12"]
     CS --> C1["main: service-consumer-keystore.p12<br/>main: truststore.p12"]
+    KS["keycloak/generate-certs.sh"] -- "reuse CA (never creates it),<br/>sign leaf cert" --> CA
+    KS --> K1["keycloak/tls: keycloak-keystore.p12<br/>keycloak/tls: truststore.p12"]
 ```
 
-Both scripts sign with the **same root CA**. Whichever runs first creates it; the other reuses
-it. If the CA is ever recreated, run **both** scripts so both truststores contain the new CA.
+All three scripts sign with the **same root CA**. Whichever service script runs first creates it;
+the others reuse it, and Keycloak's script never creates one. If the CA is ever recreated, run
+**all three** so every truststore contains the new CA.
 Scripts are excluded from the jars (`maven-jar-plugin`). The committed `.p12` files are demo
 material so the project runs out of the box; `ca.key` is never committed.
 
 ```bash
 service-consumer/src/main/resources/ssl/generate-certs.sh
 service-producer/src/main/resources/ssl/generate-certs.sh
+keycloak/generate-certs.sh          # needs the CA, so after a service script
 # optional overrides: STORE_PASSWORD (default changeit), CA_DIR (default <repo>/certs/out)
 ```
 
@@ -427,11 +439,13 @@ Things worth knowing before you run them:
 - **There are two `CN=service-consumer` certificates.** The consumer's script issues the consumer's
   real keystore. The producer's script issues the producer's *test* keystore (the integration-test
   client). They are separate key pairs with different serials, from the same CA and with the same
-  CN. The producer accepts both because it only checks the chain and the CN.
+  CN. The producer accepts both because it only checks the chain and the CN, and Keycloak
+  authenticates both as `service-consumer` (it matches the subject DN). A token, though, is bound
+  to the one certificate it was fetched with ([20.10](#oauth2-rfc8705)).
 - Both scripts write `certs/out/service-consumer.{crt,key}`, so the PEM pair there belongs to
   whichever script ran last. Either pair works for `curl`.
 - **`certs/out` exists only on your disk.** No committed store contains `ca.key`. If you delete
-  `certs/out`, the next script run creates a new CA, so run **both** scripts afterwards. The CA
+  `certs/out`, the next script run creates a new CA, so run **all three** scripts afterwards. The CA
   *certificate* can always be re-extracted from a committed truststore ([Quick start](#quick-start), step 3).
 
 <a id="security-goals"></a>
@@ -445,6 +459,7 @@ Things worth knowing before you run them:
 | **Client authentication** | Producer knows it's really the consumer | `client-auth: need` + consumer cert + `CertificateVerify` |
 | **Authorization** | Authenticated caller is *allowed* to call this API | `ClientCertificateFilter` CN allow-list, then an OAuth 2.0 scope (`greetings.read` / `hello.read`) in a Keycloak access token |
 | **Client identity per request** | The service knows which OAuth client is calling, independent of the connection | JWT `azp`, signature checked with the JWKS key named by `kid` ([20.6](#oauth2-kid)) |
+| **Proof of possession** | A copied access token is useless to anyone else | Certificate-bound token (RFC 8705): `cnf.x5t#S256` names the client certificate, and the TLS handshake proves its private key ([20.10](#oauth2-rfc8705)) |
 | **Forward secrecy** | Stolen long-term key can't decrypt past traffic | Ephemeral ECDHE key exchange: X25519, combined with post-quantum ML-KEM-768 (`X25519MLKEM768`) on JDK 27 |
 | **Secrets at rest** | DB password not readable from config | Jasypt `ENC(...)` (PBKDF2 + AES-256-CBC) |
 
@@ -477,6 +492,8 @@ flowchart LR
 | Client certificate stolen, no token | — | Bearer token also required | `401 Unauthorized` |
 | Forged or tampered access token | — | Signature checked with the JWKS key its `kid` names; `alg` must fit the key. Copying a real `kid` doesn't help: the `kid` is public and only picks the public key; a matching signature needs Keycloak's private key | `401 invalid_token` |
 | Token for another API replayed here | — | `aud` must name this service | `401 The aud claim is not valid` |
+| Access token copied (log, proxy, heap dump) and replayed | — | Token bound to the consumer's certificate (RFC 8705); the producer compares `cnf.x5t#S256` with the handshake certificate | `401 invalid_token`, even with another trusted `CN=service-consumer` certificate |
+| Client secret leaked | — | No secret: `service-consumer` logs in to Keycloak with its certificate (`tls_client_auth`) | Keycloak's `401 invalid_client` without the private key |
 | Replay / reorder of records | — | TLS sequence numbers inside AEAD nonce | Records rejected, connection closed |
 | Private key stolen later | Past traffic decryptable (static RSA) | ECDHE forward secrecy | Past sessions stay secret |
 | Config file / repo leak | DB password exposed | Jasypt `ENC(...)`, master key only in env | Ciphertext only |
@@ -2042,9 +2059,10 @@ Reading the trace:
 | Jasypt master key | Documented demo value | Injected from secret store; rotate; or replace with Vault/KMS-managed secrets |
 | Inbound to consumer | One-way TLS + bearer token (`hello.read`) | Same, behind an API gateway; or mTLS |
 | Keycloak | `start-dev`: HTTP, H2 inside the container, admin `admin` / `admin` | `start` with HTTPS, PostgreSQL, real admin credentials, realm managed as code (keycloak-config-cli, Terraform) |
-| Client secrets | In `application.yml` and the realm file | From a secret manager; or no shared secret: `private_key_jwt` or mTLS client authentication (RFC 8705) |
-| Access tokens | Bearer tokens, 5 minutes | Certificate-bound tokens (RFC 8705, `cnf.x5t#S256`): a stolen token is useless without the client's private key |
-| Token endpoint over TLS | Plain HTTP to `localhost:8180` | HTTPS only; the services trust Keycloak's CA |
+| Client secrets | `insomnia-client`, `untrusted-client`, `service-producer`, `mtls-admin`: in the realm file and the Insomnia environment. `service-consumer` has none: mTLS client authentication (RFC 8705, [20.10](#oauth2-rfc8705)) | From a secret manager; or no shared secret at all: `tls_client_auth` as for `service-consumer`, or `private_key_jwt` |
+| Access tokens | 5 minutes. `service-consumer`'s are bound to its certificate (RFC 8705, `cnf.x5t#S256`), and the producer accepts only bound tokens | Bound tokens for every machine client; DPoP (RFC 9449) for clients without a certificate or behind a TLS-terminating proxy |
+| Token endpoint over TLS | HTTPS with client certificate on `localhost:8543` for `service-consumer`; plain HTTP on `localhost:8180` for discovery, JWKS and the secret-based clients | HTTPS only, one listener with `https-client-auth=request`; the services trust Keycloak's CA |
+| TLS termination | Tomcat terminates TLS, so the producer sees the client certificate itself | A gateway or mesh in front must forward the verified client certificate, and the service must accept it only from that proxy; otherwise certificate-bound tokens can't be checked |
 
 <a id="glossary"></a>
 ## <span style="color:hsl(260,60%,65%)">16. 📖 <a name="h-16-glossary"><img src="images/icons/heading/README/16-glossary.svg" height="36" align="middle" alt="Glossary"></a></span>
@@ -2056,10 +2074,13 @@ Reading the trace:
 | **aud / azp / iss / exp** | JWT claims: audience (which API the token is for) / authorized party (the OAuth client) / issuer / expiry time |
 | **CA** | Certificate Authority — signs certificates |
 | **CBC** | Cipher Block Chaining — block cipher mode needing an IV and padding |
-| **Client credentials grant** | OAuth 2.0 grant where a client trades its own id and secret for an access token; no user involved |
+| **Certificate-bound token** | Access token accepted only over mutual TLS made with the certificate it was issued to; it carries that certificate's thumbprint in `cnf.x5t#S256` (RFC 8705) |
+| **Client credentials grant** | OAuth 2.0 grant where a client trades its own credentials (id and secret, or a client certificate with `tls_client_auth`) for an access token; no user involved |
 | **CN** | Common Name — attribute in a certificate subject |
+| **cnf** | JWT confirmation claim (RFC 7800): the key a token is bound to. Its member `x5t#S256` is the base64url SHA-256 hash of a DER certificate (RFC 8705) |
 | **CSPRNG** | Cryptographically Secure Pseudo-Random Number Generator |
 | **CSR** | Certificate Signing Request (PKCS#10) |
+| **DPoP** | Demonstrating Proof of Possession (RFC 9449): binds a token to a key the client proves with a signed JWT on every request; `cnf.jkt` in the token |
 | **ECDHE** | Elliptic-Curve Diffie-Hellman Ephemeral — key agreement with fresh keys per session |
 | **EKU** | Extended Key Usage — `serverAuth`, `clientAuth`, … |
 | **Forward secrecy** | Compromise of long-term keys doesn't expose past sessions |
@@ -2094,6 +2115,7 @@ Reading the trace:
 | **Service account** | Hidden Keycloak user standing for a client in the client credentials grant; the token's `sub` |
 | **SHA-2** | SHA-256/384/512 hash family |
 | **SSL bundle** | Spring Boot abstraction grouping keystore + truststore + options |
+| **tls_client_auth** | Client authentication by a CA-issued certificate whose subject the authorization server has registered for the client (RFC 8705 §2.1) |
 | **Truststore / keystore** | Store of trusted CA certs / store of own private key + cert |
 | **X25519** | ECDH on Curve25519 |
 | **X.509** | Certificate format standard |
@@ -2110,11 +2132,13 @@ Reading the trace:
 | `curl`, `jq`, OpenSSL, `keytool` (ships with the JDK) | Calling the services; reading token responses; PEM extraction; cert scripts |
 
 ```bash
-# 1. PostgreSQL 19 on :5434, Keycloak 26.8 on :8180 (imports realm mtls-demo; ~30 s)
+# 1. PostgreSQL 19 on :5434, Keycloak 26.8 on :8180 (HTTP) and :8543 (HTTPS + client certificate);
+#    imports realm mtls-demo; ~30 s
 docker compose up -d --wait
 
-# 2. Build + test (the Testcontainers integration test needs Docker; add -DskipTests to skip it)
-mvn clean package
+# 2. Build, test and install the modules into ~/.m2: step 4 runs each service from its own folder,
+#    which reads oauth-jwt from there. The Testcontainers test needs Docker; -DskipTests skips the tests
+mvn clean install
 
 # 3. PEM files for curl. certs/out/ is git-ignored, so a fresh clone has none.
 #    Extract them from the committed stores (the stores are left untouched):
@@ -2134,8 +2158,9 @@ openssl pkcs12 -passin pass:changeit -nocerts -nodes \
 cd service-producer && JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key mvn spring-boot:run
 cd service-consumer && mvn spring-boot:run
 
-# 5. Get an access token (client credentials) and call the consumer;
-#    it gets its own token and calls the producer over mTLS
+# 5. Get an access token (client credentials) and call the consumer; it gets its own token from
+#    Keycloak's mTLS endpoint, bound to its certificate (RFC 8705), and calls the producer over mTLS
+#    with the same certificate
 TOKEN=$(curl -s -d grant_type=client_credentials -d client_id=insomnia-client \
   -d client_secret=insomnia-client-secret \
   http://localhost:8180/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
@@ -2151,10 +2176,12 @@ docker compose down
 - **Running from an IDE:** add `JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key` to the
   `ProducerApplication` run configuration's environment variables. Without it, startup fails with
   `Failed to bind properties under 'spring.datasource.password'`.
-- Instead of step 3 you can run both generate scripts (section 4). That also fills `certs/out`,
-  but it creates a new CA and re-issues every committed store.
+- Instead of step 3 you can run the generate scripts (section 4). That also fills `certs/out`,
+  but it creates a new CA and re-issues every committed store, Keycloak's included.
 - The extracted PEMs include no `ca.key`. If you run a generate script later, it creates a new CA,
-  so run **both** scripts.
+  so run **all three** scripts.
+- The consumer has no client secret to configure: it logs in to Keycloak on `:8543` with its
+  keystore ([20.10](#oauth2-rfc8705)).
 - Without the token, step 5 answers `401`. More token calls (`401` vs `403`, straight to the
   producer, every Keycloak endpoint) are in [section 20](#oauth2).
 - More calls to try (`403`, `404`, handshake failure) are in the
@@ -2168,7 +2195,8 @@ docker compose down
 | Command | What it does |
 |---|---|
 | `mvn verify` | Build all three modules, run unit + Testcontainers integration tests (Docker required) |
-| `mvn -pl oauth-jwt verify` | Token-validation unit tests only (`KidJwtDecoderTest`); no Docker, no Keycloak |
+| `mvn install` | `verify`, then put every module and the parent POM into `~/.m2`. Needed before commands that build one service on its own (`-pl service-…` without `-am`, or `mvn` inside a service folder): they read `oauth-jwt` from there |
+| `mvn -pl oauth-jwt verify` | Token-validation unit tests only (`KidJwtDecoderTest`, `CertificateBoundTokenValidatorTest`); no Docker, no Keycloak |
 | `mvn package -DskipTests` | Build the jars only; no Docker needed |
 | `JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key mvn -pl service-producer spring-boot:run` | Run the producer from the repo root |
 | `mvn -pl service-consumer spring-boot:run` | Run the consumer from the repo root |
@@ -2178,6 +2206,12 @@ docker compose down
 
 `MtlsIntegrationTest` ends in `Test`, so Surefire runs it in the `test` phase. That means
 `mvn test` and `mvn package` need Docker too, unless you pass `-DskipTests`.
+
+A service built on its own takes `oauth-jwt` from `~/.m2`. If that copy, or the parent POM next to
+it, is older than the code, Maven warns `The POM for com.org.mtls:oauth-jwt:jar:0.0.1-SNAPSHOT is
+invalid, transitive dependencies (if any) will not be available`, and the build then misses the
+Auth0 libraries (`cannot access com.auth0.jwt.JWTCreator`). Run `mvn install` once, or build with
+`-am` (`mvn -pl service-producer -am verify`) so `oauth-jwt` comes from the same reactor.
 
 <a id="insomnia"></a>
 ## <span style="color:hsl(275,80%,58%)">19. 🧪 <a name="h-19-insomnia-collection"><img src="images/icons/heading/README/19-insomnia-collection.svg" height="36" align="middle" alt="Insomnia collection"></a></span>
@@ -2193,7 +2227,7 @@ and fetch it themselves ([20.8](#oauth2-insomnia)). Keycloak only has to be runn
 ```mermaid
 flowchart LR
     A["19.1 Import<br/>insomnia-collection.json"] --> B["19.2 Add CA certificate<br/>insomnia-certs/ca.crt"]
-    B --> C["19.3 Add client certificates<br/>required for :8443<br/>localhost · 127.0.0.1"]
+    B --> C["19.3 Add client certificates<br/>required for :8443 and :8543<br/>localhost · 127.0.0.1"]
     C --> D["Send requests"]
     B -. "enough for the<br/>consumer folder" .-> D
 ```
@@ -2203,13 +2237,14 @@ flowchart LR
 
 In Insomnia, choose **Import** and pick [`insomnia-collection.json`](insomnia-collection.json) from the
 repo root. It creates the **learning-mtls** collection with a *Base Environment* (service URLs,
-`keycloakUrl`, `realm`, client ids and secrets, and the chained token variables) and ten folders
+`keycloakUrl` and `keycloakMtlsUrl`, `realm`, client ids and secrets, and the chained token variables) and ten folders
 ([19.4](#insomnia-folders)).
 
 <a id="insomnia-ca-certificate"></a>
 ### <span style="color:hsl(80,80%,50%)">19.2 Add the CA certificate — before calling any API</span>
 
-Both services use certificates signed by the private **mTLS Demo Root CA**. Insomnia doesn't
+Both services, and Keycloak's HTTPS port `8543`, use certificates signed by the private
+**mTLS Demo Root CA**. Insomnia doesn't
 trust that CA, so without it every request fails with
 `SSL peer certificate or SSH remote key was not OK`.
 
@@ -2250,15 +2285,22 @@ With only the CA certificate, producer requests fail with `Failure when receivin
 The producer requires a client certificate (`client-auth: need`). **The CA certificate from 19.2
 is not enough for `:8443`.** If no client certificate is configured for the host, Insomnia sends
 an empty certificate. The producer then rejects the handshake and Insomnia shows
-`Failure when receiving data from the peer`.
+`Failure when receiving data from the peer`. Keycloak's `:8543` asks for one too: that certificate
+is how `service-consumer` logs in ([20.10](#oauth2-rfc8705)).
 
-In the same *Manage Certificates* dialog, click **Add Client Certificate** twice and use the
+In the same *Manage Certificates* dialog, click **Add Client Certificate** three times and use the
 **PFX or PKCS12** tab. `<repo>` is the absolute path of your clone.
 
 | Host (exactly this) | File | Passphrase | Used by folder | Acts as |
 |---|---|---|---|---|
 | `localhost:8443` | `<repo>/service-consumer/src/main/resources/ssl/service-consumer-keystore.p12` | `changeit` | *mTLS as service-consumer* | `CN=service-consumer`: allowed |
 | `127.0.0.1:8443` | `<repo>/service-producer/src/test/resources/ssl/service-unknown-keystore.p12` | `changeit` | *mTLS as service-unknown* | `CN=service-unknown`: trusted CA, not allow-listed |
+| `localhost:8543` | `<repo>/service-consumer/src/main/resources/ssl/service-consumer-keystore.p12`, the same file as for `localhost:8443` | `changeit` | *Keycloak — 2.* `service-consumer` token, *Keycloak — 4.* introspection as `service-consumer` | `CN=service-consumer`: logs in with `tls_client_auth`; `consumerToken` is bound to this certificate |
+
+**Use the same file for `localhost:8543` and `localhost:8443`.** Keycloak binds `consumerToken` to
+the certificate of the token request, and the producer accepts the token only from that certificate.
+The producer's test keystore has `CN=service-consumer` as well, but it is another key pair: a token
+fetched with one of them gets `401` when the producer sees the other.
 
 Insomnia picks the client certificate by host, and the producer's certificate is valid for both
 `localhost` and `127.0.0.1` (SAN). So one running producer shows both outcomes: allowed via
@@ -2269,7 +2311,7 @@ Check it after adding both:
 
 | Folder → request | Expected |
 |---|---|
-| *mTLS as service-consumer* → **GET — Greeting (fr)** | `200`, `callerCn` = `service-consumer` |
+| *mTLS as service-consumer* → **GET — Greeting (fr)** | `200`, `callerCn` and `callerClientId` = `service-consumer` |
 | *mTLS as service-unknown* → **GET — Producer Health** | `200`: health skips the CN check |
 | *mTLS as service-unknown* → **GET — Greeting with a valid token (403 Forbidden)** | `403`. This is intended: the certificate is from the trusted CA, but its CN isn't on the producer's allow-list. The valid token doesn't help: the CN check runs first |
 
@@ -2281,11 +2323,11 @@ For successful greeting calls, use the *mTLS as service-consumer* folder (`local
 | Folder | Host | Client certificate | Token | Shows |
 |---|---|---|---|---|
 | service-consumer — one-way TLS + bearer token | `localhost:9443` | none needed | `helloToken` | `200` with `callerClientId` and `upstream.callerCn`, upstream `404`, OAuth 2.0 tab, actuator, RFC 9728 metadata |
-| service-producer — mTLS as service-consumer + bearer token | `localhost:8443` | `service-consumer-keystore.p12` | `greetingsToken`, `consumerToken` | `200`, `404` problem detail, actuator |
-| service-producer — mTLS as service-unknown | `127.0.0.1:8443` | `service-unknown-keystore.p12` | `greetingsToken` | `403` despite a valid token (health `200`, info `403`) |
+| service-producer — mTLS as service-consumer + bearer token | `localhost:8443` | `service-consumer-keystore.p12` | `consumerToken`, bound to that certificate | `200`, `404` problem detail, actuator, RFC 9728 metadata |
+| service-producer — mTLS as service-unknown | `127.0.0.1:8443` | `service-unknown-keystore.p12` | `consumerToken` | `403` despite a valid token (health `200`, info `403`) |
 | service-producer — no client certificate | `localhost:8443` | disable it first | — | TLS alert `certificate_required` |
-| OAuth 2.0 — rejected tokens | both | as above | none, wrong `aud`, forged | `401` with `WWW-Authenticate` |
-| Keycloak — 1. … 5. | `localhost:8180` | none (HTTP) | `adminToken` etc. | discovery, every grant, introspection, revocation, Admin REST API ([20.8](#oauth2-insomnia)) |
+| OAuth 2.0 — rejected tokens | both | as above | none, wrong `aud`, forged, not certificate-bound | `401` with `WWW-Authenticate` |
+| Keycloak — 1. … 5. | `localhost:8180`; `localhost:8543` for `service-consumer` | none (HTTP); the consumer keystore on `:8543` | `adminToken` etc. | discovery, every grant, introspection, revocation, Admin REST API ([20.8](#oauth2-insomnia)) |
 
 <a id="insomnia-troubleshooting"></a>
 ### <span style="color:hsl(0,70%,60%)">19.5 Troubleshooting</span>
@@ -2297,7 +2339,9 @@ For successful greeting calls, use the *mTLS as service-consumer* folder (`local
 | `Problem with the local SSL certificate` | Wrong passphrase or path for the `.p12` file (curl 58) | Passphrase is `changeit`; re-select the file |
 | `Couldn't connect to server` | Service not running (curl 7) | Start the producer (`:8443`) / consumer (`:9443`) |
 | `403` from the producer via `localhost` | The `localhost:8443` entry points at the wrong `.p12` | Use `service-consumer-keystore.p12` for `localhost:8443` |
-| `401` with `WWW-Authenticate: Bearer error="invalid_token"` | Token missing, expired, for another `aud`, or signed by a key not in Keycloak's JWKS (e.g. Keycloak was recreated, so its keys changed) | Read `error_description`. Re-send the token request in *Keycloak — 2.*; the chained variables pick up the new response |
+| `401` with `WWW-Authenticate: Bearer error="invalid_token"` | Token missing, expired, for another `aud`, signed by a key not in Keycloak's JWKS (e.g. Keycloak was recreated, so its keys changed), or, at the producer, not certificate-bound | Read `error_description`. Re-send the token request in *Keycloak — 2.*; the chained variables pick up the new response |
+| Producer `401`, `x5t#S256 of the client certificate does not match the cnf claim` | `localhost:8543` and `localhost:8443` use different client certificates | 19.3: the same `service-consumer-keystore.p12` for both hosts, then re-send the `service-consumer` token request |
+| `401` `invalid_client` from the `service-consumer` token request | No client certificate for exactly `localhost:8543`, or one whose subject isn't `O=com.org,CN=service-consumer` | 19.3: add the consumer keystore for `localhost:8543` |
 | `Couldn't connect to server` on `:8180`, or a template error naming a token request | Keycloak not running, so a chained token request failed | `docker compose up -d --wait` |
 | `500` from a service for every token | The service can't reach Keycloak to download the JWKS | Start Keycloak; check `OAUTH_ISSUER_URI` |
 
@@ -2321,7 +2365,8 @@ certificate configured, its trace shows `Fatal (CERTIFICATE_REQUIRED): Empty cli
 mTLS proves which **machine** holds the other end of the connection. OAuth 2.0 adds a second,
 independent credential inside the HTTP request: an **access token** from Keycloak that says which
 **client** is calling and what it may do (its **scope**). The producer wants both. The consumer
-wants a token from its own callers.
+wants a token from its own callers. For the consumer's calls, RFC 8705 ties the two credentials
+together ([20.10](#oauth2-rfc8705)).
 
 <a id="oauth2-two-layers"></a>
 ### <span style="color:hsl(20,80%,58%)">20.1 Two credentials per call</span>
@@ -2329,7 +2374,7 @@ wants a token from its own callers.
 ```mermaid
 sequenceDiagram
     participant I as Insomnia / curl
-    participant K as Keycloak :8180
+    participant K as Keycloak :8180 · :8543
     participant C as service-consumer :9443
     participant P as service-producer :8443
 
@@ -2338,11 +2383,11 @@ sequenceDiagram
     I->>C: GET /api/v1/hello/himansu · Authorization: Bearer …
     C->>K: JWKS (first time only, then cached)
     Note over C: key = JWKS[kid] → signature, iss, exp, aud, scope hello.read
-    C->>K: POST /token grant_type=client_credentials (service-consumer, scope greetings.read)
-    K-->>C: access_token: aud service-producer (cached until ~1 min before expiry)
+    C->>K: POST :8543/token over mTLS, grant_type=client_credentials (service-consumer by its certificate, scope greetings.read)
+    K-->>C: access_token: aud service-producer, cnf.x5t#35;S256 = thumbprint of that certificate (cached until ~1 min before expiry)
     C->>P: mTLS handshake · client cert CN=service-consumer
     C->>P: GET /api/v1/greetings/himansu · Authorization: Bearer …
-    Note over P: 1. ClientCertificateFilter: CN allow-listed?<br/>2. KidJwtDecoder: token valid? 3. scope greetings.read?
+    Note over P: 1. ClientCertificateFilter: CN allow-listed?<br/>2. KidJwtDecoder: token valid? 3. bound to this certificate?<br/>4. scope greetings.read?
     P-->>C: 200 {callerCn: service-consumer, callerClientId: service-consumer}
     C-->>I: 200 {callerClientId: insomnia-client, upstream: {…}}
 ```
@@ -2355,12 +2400,14 @@ The producer checks, in this order:
 | 2 | Certificate CN is allow-listed | `ClientCertificateFilter`, ordered **before** Spring Security | `403` |
 | 3 | Bearer token present; signature valid for the key its `kid` names; `iss`; `exp` | `KidJwtDecoder` ([20.6](#oauth2-kid)) | `401` |
 | 4 | `aud` contains `service-producer` | `KidJwtDecoder` | `401` |
-| 5 | Scope `greetings.read` | `SecurityConfig`: `hasAuthority("SCOPE_greetings.read")` | `403` |
+| 5 | `cnf.x5t#S256` is the SHA-256 thumbprint of the client certificate (RFC 8705) | `CertificateBoundTokenValidator`, run by `KidJwtDecoder` ([20.10](#oauth2-rfc8705)) | `401` |
+| 6 | Scope `greetings.read` | `SecurityConfig`: `hasAuthority("SCOPE_greetings.read")` | `403` |
 
 The response names both identities: `callerCn` from the certificate, `callerClientId` from the
-token's `azp`. They are independent. Insomnia can present the consumer's certificate together with
-its own token, and the producer answers `callerCn: service-consumer`, `callerClientId: insomnia-client`.
-Binding the token to the certificate is what RFC 8705 certificate-bound tokens add (section 15).
+token's `azp`. RFC 8705 ties them together: the token carries the thumbprint of the certificate it
+was issued to, and the producer accepts it only on a connection made with that certificate. So
+Insomnia can't pair the consumer's certificate with its own `greetingsToken` any more: fetched with
+a secret, that token isn't bound, and the producer answers `401` ([20.10](#oauth2-rfc8705)).
 
 <a id="oauth2-keycloak"></a>
 ### <span style="color:hsl(80,80%,50%)">20.2 Keycloak in docker compose</span>
@@ -2368,9 +2415,13 @@ Binding the token to the certificate is what RFC 8705 certificate-bound tokens a
 | Setting | Value | Why |
 |---|---|---|
 | Image | `quay.io/keycloak/keycloak:26.8.2` | Latest release |
-| Command | `start-dev --import-realm` | Dev mode: plain HTTP, H2 store inside the container. Imports [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) on first start |
+| Command | `start-dev --import-realm` | Dev mode: plain HTTP, plus HTTPS because a keystore is set; H2 store inside the container. Imports [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) on first start |
 | Port | host `8180` → container `8080` | `8080` is often taken |
-| `KC_HOSTNAME` | `http://localhost:8180` | Fixed issuer `http://localhost:8180/realms/mtls-demo`, however Keycloak is reached. The services compare `iss` with it |
+| Port | host `8543` → container `8443` | HTTPS that asks for a client certificate (RFC 8705, [20.10](#oauth2-rfc8705)). On the host, `8443` is service-producer |
+| `KC_HOSTNAME` | `http://localhost:8180` | Fixed issuer `http://localhost:8180/realms/mtls-demo`, however Keycloak is reached (also via `:8543`). The services compare `iss` with it |
+| `KC_HTTPS_KEY_STORE_FILE`, `KC_HTTPS_TRUST_STORE_FILE` | `keycloak/tls/keycloak-keystore.p12`, `keycloak/tls/truststore.p12`, mounted read-only | Server certificate from the demo CA (SAN `localhost`, `keycloak`); the truststore holds the demo CA and checks client certificates. [`keycloak/generate-certs.sh`](keycloak/generate-certs.sh) re-issues both |
+| `KC_HTTPS_CLIENT_AUTH` | `request` | Asks every HTTPS caller for a certificate without requiring one; each client's settings decide what happens without it |
+| `KC_HTTP_MANAGEMENT_SCHEME` | `http` | Otherwise the management port inherits HTTPS and the plain-HTTP health check fails |
 | Admin | `admin` / `admin` (`KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`) | Admin console: http://localhost:8180/admin |
 | Health check | `GET /health/ready` on management port `9000`, via bash `/dev/tcp` | The image has no `curl`. `docker compose up --wait` waits for it |
 | `KC_LOG_LEVEL` | `info` | `KC_LOG_LEVEL=info,org.keycloak.services:debug docker compose up -d keycloak` logs why a token was refused |
@@ -2397,7 +2448,7 @@ token request asks for it with `scope=`.
 
 | Client | Type | Secret | Grants | Default API scope | Optional | Used by |
 |---|---|---|---|---|---|---|
-| `service-consumer` | confidential | `service-consumer-secret` | client credentials | — | `greetings.read` | the consumer application, to call the producer |
+| `service-consumer` | confidential, `client-x509` | none: client certificate with subject `O=com.org,CN=service-consumer` (`tls_client_auth`) | client credentials | — | `greetings.read` | the consumer application, to call the producer; tokens bound to the certificate ([20.10](#oauth2-rfc8705)) |
 | `insomnia-client` | confidential | `insomnia-client-secret` | client credentials | `hello.read` | `greetings.read` | Insomnia and `curl` |
 | `untrusted-client` | confidential | `untrusted-client-secret` | client credentials | — | — | negative tests: its tokens have no API `aud` |
 | `service-producer` | confidential, no grant | `service-producer-secret` | — | — | — | token introspection as the producer |
@@ -2431,14 +2482,23 @@ curl --cacert certs/out/ca.crt -H "Authorization: Bearer $TOKEN" \
 # {"consumer":"service-consumer","callerClientId":"insomnia-client","upstream":{"message":"Bonjour, himansu !",
 #  "language":"fr","servedBy":"service-producer","callerCn":"service-consumer","callerClientId":"service-consumer",…}}
 
-# straight to the producer: client certificate + a token that asked for greetings.read
-# (client_secret_basic this time: id and secret in the Authorization header)
-TOKEN=$(curl -s -u insomnia-client:insomnia-client-secret -d grant_type=client_credentials \
-  -d scope=greetings.read $KC/token | jq -r .access_token)
+# straight to the producer: client certificate + a token bound to it (RFC 8705, 20.10).
+# service-consumer logs in on :8543 with the same certificate: client_id, no secret
+TOKEN=$(curl -s --cacert certs/out/ca.crt --cert certs/out/service-consumer.crt --key certs/out/service-consumer.key \
+  -d grant_type=client_credentials -d client_id=service-consumer -d scope=greetings.read \
+  https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
 curl --cacert certs/out/ca.crt --cert certs/out/service-consumer.crt --key certs/out/service-consumer.key \
   -H "Authorization: Bearer $TOKEN" "https://localhost:8443/api/v1/greetings/himansu?lang=de"
 # {"message":"Hallo, himansu!","language":"de","servedBy":"service-producer","callerCn":"service-consumer",
-#  "callerClientId":"insomnia-client",…}
+#  "callerClientId":"service-consumer",…}
+
+# insomnia-client's token has the right aud and scope but isn't bound (it logs in with a secret;
+# client_secret_basic this time: id and secret in the Authorization header)
+TOKEN=$(curl -s -u insomnia-client:insomnia-client-secret -d grant_type=client_credentials \
+  -d scope=greetings.read $KC/token | jq -r .access_token)
+curl -s -o /dev/null -w '%{http_code}\n' --cacert certs/out/ca.crt --cert certs/out/service-consumer.crt \
+  --key certs/out/service-consumer.key -H "Authorization: Bearer $TOKEN" https://localhost:8443/api/v1/greetings/himansu
+# 401
 ```
 
 <a id="oauth2-client"></a>
@@ -2450,20 +2510,20 @@ spring.security.oauth2.client:
     service-producer:                      # registration id = clients.producer.oauth2-registration-id
       provider: keycloak
       client-id: ${OAUTH_CLIENT_ID:service-consumer}
-      client-secret: ${OAUTH_CLIENT_SECRET:service-consumer-secret}
-      client-authentication-method: client_secret_basic
+      client-authentication-method: tls_client_auth   # no client-secret: the certificate logs in (RFC 8705)
       authorization-grant-type: client_credentials
       scope: greetings.read
   provider:
     keycloak:
-      token-uri: ${oauth.issuer-uri}/protocol/openid-connect/token
+      token-uri: ${oauth.mtls-token-uri}   # OAUTH_MTLS_TOKEN_URI, default https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token
 ```
 
 | Piece | Class | Does |
 |---|---|---|
 | Token source | `ProducerClientConfig#producerAuthorizedClientManager` | [`AuthorizedClientServiceOAuth2AuthorizedClientManager`][AuthorizedClientServiceOAuth2AuthorizedClientManager] with the client-credentials provider. Works outside any HTTP request. Keeps the token in the `OAuth2AuthorizedClientService` and fetches a new one when less than 60 s remain |
+| Token request | `ProducerClientConfig#mtlsTokenEndpoint` | [`RestClientClientCredentialsTokenResponseClient`][RestClientClientCredentialsTokenResponseClient] on a `RestClient` over the **same SSL bundle as Feign**, so the certificate Keycloak binds the token to is the one the producer sees. `setParametersConverter(new DefaultOAuth2TokenRequestParametersConverter<>())` keeps the default form (`client_id`, no `Authorization` header) and lifts the guard that otherwise refuses `tls_client_auth` ([20.9](#oauth2-gotchas)) |
 | Header | `ProducerFeignConfiguration#producerBearerTokenInterceptor` | Feign [`RequestInterceptor`][RequestInterceptor]: adds `Authorization: Bearer <token>` to every producer call, next to the client certificate the SSL bundle already supplies |
-| Errors | `UpstreamExceptionHandler` | Keycloak down or the secret refused → [`OAuth2AuthorizationException`][OAuth2AuthorizationException] → `502` `Could not obtain an access token for service-producer` |
+| Errors | `UpstreamExceptionHandler` | Keycloak down or the certificate refused → [`OAuth2AuthorizationException`][OAuth2AuthorizationException] → `502` `Could not obtain an access token for service-producer` |
 
 The provider has a `token-uri` and no `issuer-uri`. An `issuer-uri` would make Boot read Keycloak's
 discovery document at startup, so the consumer could not start while Keycloak is down.
@@ -2655,6 +2715,10 @@ but not allowed" (or, on the producer, an unknown certificate CN).
 | `helloToken` sent to the producer | `401` | same: its `aud` is `service-consumer` |
 | Token whose `kid` is not in the JWKS | `401` | `error_description="No signing key with kid 'xx' in the JWKS of http://localhost:8180/realms/mtls-demo"` |
 | Expired token | `401` | `error_description="Jwt expired at …"` |
+| Token without `cnf` (not certificate-bound) sent to the producer | `401` | `error_description="Access token is not certificate-bound (no cnf claim); this resource accepts only RFC 8705 tokens"` |
+| Token bound to another certificate (producer) | `401` | `error_description="x5t#S256 of the client certificate does not match the cnf claim of the access token"` |
+| Certificate-bound token sent to the consumer (`:9443` asks for no certificate) | `401` | `error_description="Access token is certificate-bound, but the request has no client certificate"`. No client of the realm gets one with `aud: service-consumer`; `CertificateBoundTokenValidatorTest` covers it |
+| `service-consumer` token request without its certificate (`:8180`, or `:8543` without one) | `401` from Keycloak | `{"error":"invalid_client","error_description":"Invalid client or Invalid client credentials"}` |
 | Valid token without the scope | `403` | `error="insufficient_scope"` |
 | Valid token, certificate CN `service-unknown` (producer) | `403` | Boot's error JSON, from `ClientCertificateFilter` |
 | Keycloak unreachable and the key not cached yet | `500` | server error |
@@ -2663,20 +2727,23 @@ With Keycloak's settings, a token cannot carry `aud: service-producer` without `
 because the same scope adds both. So the `403 insufficient_scope` case only shows up in the tests
 (`tokenWithoutGreetingsScopeIsForbidden`, `tokenWithoutHelloScopeIsForbidden`).
 
-Every `401` also names the protected resource metadata (RFC 9728), which Spring Security serves:
-`resource_metadata="https://localhost:9443/.well-known/oauth-protected-resource"`.
+Every `401` also names the protected resource metadata (RFC 9728), which Spring Security serves on
+both services, e.g. `resource_metadata="https://localhost:8443/.well-known/oauth-protected-resource"`.
+The producer's document names the Keycloak realm as authorization server and says
+`tls_client_certificate_bound_access_tokens: true`. Spring Security sets `error_uri` to RFC 6750
+§3.1 for every `invalid_token`, also for the RFC 8705 checks.
 
 <a id="oauth2-insomnia"></a>
 ### <span style="color:hsl(200,80%,55%)">20.8 Keycloak endpoints in Insomnia</span>
 
-The collection carries five Keycloak folders, 51 requests in all:
+The collection carries five Keycloak folders, 52 requests in all:
 
 | Folder | Requests |
 |---|---|
 | 1. Discovery and keys | OpenID configuration, RFC 8414 metadata, UMA 2.0 configuration, JWKS, realm public info |
-| 2. Token endpoint: client credentials | `insomnia-client` (default scope · `+greetings.read`), `service-consumer` with Basic auth, `untrusted-client`, invalid scope (`400`), wrong secret (`401`), `mtls-admin` |
+| 2. Token endpoint: client credentials | `insomnia-client` (default scope · `+greetings.read`), `service-consumer` with mTLS client authentication on `:8543` (and the same form on `:8180`: `401`), `untrusted-client`, invalid scope (`400`), wrong secret (`401`), `mtls-admin` |
 | 3. Token endpoint: user flows | authorization code + PKCE (Insomnia's OAuth 2.0 tab, browser login), password grant, refresh token, device authorization + polling, pushed authorization request (PAR) |
-| 4. Introspection, userinfo, revocation, logout | introspect as `service-consumer` / `service-producer` / a client outside `aud` (`active: false`), userinfo, revoke, logout |
+| 4. Introspection, userinfo, revocation, logout | introspect as `service-consumer` (mTLS, `:8543`) / `service-producer` / a client outside `aud` (`active: false`), userinfo, revoke, logout |
 | 5. Admin REST API | admin token, server info, realms, realm, keys, clients, client by `clientId`, client secret, service-account user, client scopes, session stats, users (list, count, create, find, reset password, sessions, delete), realm roles (list, create, delete), login events, admin events, log out all |
 
 **Token chaining.** The service folders don't paste tokens. Environment variables hold Insomnia
@@ -2685,7 +2752,9 @@ The collection carries five Keycloak folders, 51 requests in all:
 older than 240 s (tokens live 300 s). The same goes for `greetingsToken`, `consumerToken`,
 `untrustedToken`, `realmAdminToken`, `adminToken` (60 s token, re-fetched after 50 s), `userToken`,
 and for ids such as `insomniaClientUuid` and `newUserId`. One request also shows Insomnia's own
-**Auth → OAuth 2.0** tab with the client credentials grant.
+**Auth → OAuth 2.0** tab with the client credentials grant. `consumerToken` comes from `:8543`,
+fetched with the client certificate configured for that host, so it is bound to that certificate
+([19.3](#insomnia-client-certificates)).
 
 <a id="oauth2-gotchas"></a>
 ### <span style="color:hsl(0,70%,60%)">20.9 Gotchas found while building this</span>
@@ -2700,12 +2769,164 @@ and for ids such as `insomniaClientUuid` and `newUserId`. One request also shows
 | Warning `'Full scope allowed' switch … deprecated` | `fullScopeAllowed: true` | `fullScopeAllowed: false` everywhere; `clientScopeMappings` gives `mtls-admin` its role |
 | `NoClassDefFoundError: com/fasterxml/jackson/databind/cfg/DatatypeFeature` in actuator | A third-party BOM imported in our `dependencyManagement` pinned an old Jackson 2 databind over Boot's `jackson-2-bom` (seen with `jjwt-bom`) | No such BOM; Auth0's Jackson 2 dependency resolves to Boot's 2.21.x |
 | `403` for an unknown CN turned into `401` | Spring Security ran before the CN filter | `ClientCertificateFilter` is `@Order(SecurityFilterProperties.DEFAULT_FILTER_ORDER - 10)` |
+| Keycloak `unhealthy` after adding HTTPS | With a keystore set, the management port 9000 inherits HTTPS; the health check speaks plain HTTP | `KC_HTTP_MANAGEMENT_SCHEME: http` |
+| `tls_client_auth` answers `401 invalid_client` with the right certificate | `x509.subjectdn` is compared with the subject in RFC 2253 order: `O=com.org,CN=service-consumer`, not `CN=service-consumer, O=com.org` | The RFC 2253 form, as `openssl x509 -noout -subject -nameopt RFC2253` prints it |
+| Warning `Option 'x509.casubjectdn' is null or empty, this configuration is deprecated` | Without an issuer DN, any CA in Keycloak's truststore may issue the matching subject | `x509.casubjectdn: O=com.org,CN=mTLS Demo Root CA` |
+| `IllegalArgumentException`: *This class supports client_secret_basic, client_secret_post, and none by default* | Spring Security's token clients refuse other authentication methods while their request converters are the defaults | `setParametersConverter(new DefaultOAuth2TokenRequestParametersConverter<>())`: same form, guard lifted |
+| `invalid_request`: *Client Certification missing for MTLS HoK Token Binding* | A client with certificate-bound tokens switched on asked for a token without a certificate (plain HTTP, or no certificate on `:8543`) | Fetch its tokens on `:8543` with the certificate |
+| Producer `401` `x5t#S256 … does not match` from Insomnia | `localhost:8543` and `localhost:8443` use different `CN=service-consumer` keystores | The same `.p12` for both hosts ([19.3](#insomnia-client-certificates)) |
+| Mermaid cuts a sequence-diagram label at `x5t` | `#` starts a comment in a sequence diagram | Write `#35;`: `x5t#35;S256` |
+
+<a id="oauth2-rfc8705"></a>
+### <span style="color:hsl(140,60%,45%)">20.10 RFC 8705 — mTLS client authentication and certificate-bound tokens</span>
+
+A bearer token works for whoever holds it. Copied from a log line, a proxy or a heap dump, it is as
+good as the original until it expires. [RFC 8705][rfc8705] (*OAuth 2.0 Mutual-TLS Client
+Authentication and Certificate-Bound Access Tokens*) closes that gap with the certificate the client
+already has. `service-consumer` uses both of its parts:
+
+| RFC 8705 | What it means | Here |
+|---|---|---|
+| §2 mutual-TLS client authentication | The client proves who it is to the token endpoint with its certificate in the TLS handshake, instead of a secret. `tls_client_auth` (§2.1): a CA-issued certificate whose subject is registered for the client. `self_signed_tls_client_auth` (§2.2): a registered self-signed certificate | `tls_client_auth` on Keycloak's HTTPS port `8543`. The Keycloak client is `client-x509` with subject `O=com.org,CN=service-consumer`, issued by the demo CA. `service-consumer` has no secret any more |
+| §3 certificate-bound access tokens | The authorization server writes the SHA-256 thumbprint of that certificate into the token, `"cnf": {"x5t#S256": "…"}`. A resource server accepts the token only on a mutual-TLS connection made with the same certificate | Keycloak binds every `service-consumer` token (`tls.client.certificate.bound.access.tokens`). The producer accepts **only** bound tokens and compares the thumbprint with its handshake certificate |
+
+![RFC 8705 in learning-mtls: service-consumer logs in to Keycloak's mTLS token endpoint with its certificate, gets a token bound to it, and calls service-producer with the same certificate; a copied token sent with another certificate gets 401](docs/images/rfc8705-sequence.png)
+
+*Source: [`docs/diagrams/rfc8705-sequence.mmd`](docs/diagrams/rfc8705-sequence.mmd). After editing it,
+run [`docs/diagrams/render.sh`](docs/diagrams/render.sh): mermaid-cli through `npx`, with the local Chrome.*
+
+| Step | What happens |
+|---|---|
+| 1 | The consumer opens TLS to `:8543`. Keycloak asks for a certificate (`KC_HTTPS_CLIENT_AUTH=request`), and the consumer sends its certificate plus `CertificateVerify`, a signature made with its private key. That signature is the proof of possession: a copied certificate can't produce it. Keycloak checks the chain against `keycloak/tls/truststore.p12` |
+| 2 | The token request carries `client_id` but no secret and no `Authorization` header: what Spring Security sends for `client-authentication-method: tls_client_auth`. Keycloak compares the certificate's subject and issuer with `x509.subjectdn` and `x509.casubjectdn` (else `401 invalid_client`) and computes `x5t#S256` = base64url(SHA-256(DER certificate)) |
+| 3 | The token holds `cnf.x5t#S256`. The consumer caches it until shortly before it expires |
+| 4 | The consumer calls the producer over the **same SSL bundle**, so the producer sees the certificate the token is bound to: `ProducerClientConfig` builds the token client from `clients.producer.ssl-bundle`, the bundle Feign uses. Tomcat checks the chain, `ClientCertificateFilter` the CN |
+| 5–6 | The request carries the token. `KidJwtDecoder` verifies it with the JWKS key its `kid` names, then `CertificateBoundTokenValidator` hashes the handshake certificate and compares; the scope comes last |
+| 7 | `200`, `callerCn` and `callerClientId` both `service-consumer` |
+| 8–10 | Someone with a copy of the token and another trusted certificate, even one with `CN=service-consumer`, passes TLS and the CN check, and gets `401`: the thumbprints differ |
+
+**What changed, file by file**
+
+| Where | Change |
+|---|---|
+| [`docker-compose.yml`](docker-compose.yml) | Second Keycloak listener: host `8543` → HTTPS `8443`, `KC_HTTPS_CLIENT_AUTH=request`, keystore and truststore from `keycloak/tls`, management port kept on HTTP ([20.2](#oauth2-keycloak)) |
+| [`keycloak/generate-certs.sh`](keycloak/generate-certs.sh) | Issues Keycloak's server certificate from the demo CA (SAN `localhost`, `keycloak`) and writes the truststore that checks client certificates ([section 4](#certificates)) |
+| [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) | `service-consumer`: `client-x509` authenticator, subject and issuer DN, certificate-bound tokens on, secret removed |
+| `service-consumer`: [`application.yml`](service-consumer/src/main/resources/application.yml) | `client-authentication-method: tls_client_auth`, no `client-secret`, `token-uri: ${oauth.mtls-token-uri}` (`OAUTH_MTLS_TOKEN_URI`) |
+| `service-consumer`: `ProducerClientConfig` | Token client on a `RestClient` built from the Feign client's SSL bundle ([20.5](#oauth2-client)) |
+| `service-consumer`: `SecurityConfig` | Inbound: a bound token must match the caller's certificate. `:9443` asks for none, so bound tokens are refused there and plain ones pass |
+| [`oauth-jwt`](oauth-jwt/README.md) | `CertificateBoundTokenValidator`, plus `KidJwtDecoder#setJwtValidator` to run it after signature, `iss`, `exp` and `aud` |
+| `service-producer`: `SecurityConfig`, `MtlsProperties` | The validator in required mode (`mtls.require-certificate-bound-tokens: true`); RFC 9728 metadata with `tls_client_certificate_bound_access_tokens: true` |
+| [`insomnia-collection.json`](insomnia-collection.json) | `consumerToken` from `:8543` with `tls_client_auth`, used by the producer folder; negative requests for an unbound token and a login without a certificate ([19.3](#insomnia-client-certificates)) |
+
+The Keycloak client, from the realm file:
+
+```json
+{
+  "clientId": "service-consumer",
+  "clientAuthenticatorType": "client-x509",
+  "attributes": {
+    "x509.subjectdn": "O=com.org,CN=service-consumer",
+    "x509.casubjectdn": "O=com.org,CN=mTLS Demo Root CA",
+    "x509.allow.regex.pattern.comparison": "false",
+    "tls.client.certificate.bound.access.tokens": "true"
+  }
+}
+```
+
+**Try it.** Keycloak running, the producer started; the committed stores are enough, curl reads
+PKCS#12 directly:
+
+```bash
+CA=insomnia-certs/ca.crt                                                   # the demo CA (public)
+APP=service-consumer/src/main/resources/ssl/service-consumer-keystore.p12  # the consumer application's identity
+KC_MTLS=https://localhost:8543/realms/mtls-demo/protocol/openid-connect
+
+# tls_client_auth: certificate in the handshake, client_id in the form, no secret
+TOKEN=$(curl -s --cacert $CA --cert-type P12 --cert $APP:changeit \
+  -d grant_type=client_credentials -d client_id=service-consumer -d scope=greetings.read \
+  $KC_MTLS/token | jq -r .access_token)
+cut -d. -f2 <<<"$TOKEN" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c '{azp, aud, scope, cnf}'
+# {"azp":"service-consumer","aud":"service-producer","scope":"greetings.read","cnf":{"x5t#S256":"0Hqcin9jtCbNsfqZ2ldnW5-JiCKVAqWGTDGztyrybyk"}}
+
+# the same thumbprint, computed from the certificate: base64url(SHA-256(DER))
+openssl pkcs12 -in $APP -passin pass:changeit -clcerts -nokeys | openssl x509 -outform DER \
+  | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '='
+# 0Hqcin9jtCbNsfqZ2ldnW5-JiCKVAqWGTDGztyrybyk
+
+# same certificate: 200
+curl --cacert $CA --cert-type P12 --cert $APP:changeit -H "Authorization: Bearer $TOKEN" \
+  https://localhost:8443/api/v1/greetings/himansu
+# {"message":"Hello, himansu!","language":"en","servedBy":"service-producer","callerCn":"service-consumer","callerClientId":"service-consumer",…}
+
+# same token, another CN=service-consumer certificate (the producer's test keystore): 401
+curl -s -o /dev/null -D - --cacert $CA --cert-type P12 \
+  --cert service-producer/src/test/resources/ssl/service-consumer-keystore.p12:changeit \
+  -H "Authorization: Bearer $TOKEN" https://localhost:8443/api/v1/greetings/himansu | grep -i www-authenticate
+# WWW-Authenticate: Bearer error="invalid_token", error_description="x5t#S256 of the client certificate does not match
+#  the cnf claim of the access token", error_uri="https://tools.ietf.org/html/rfc6750#section-3.1",
+#  resource_metadata="https://localhost:8443/.well-known/oauth-protected-resource"
+
+# no certificate: Keycloak refuses the client
+curl -s --cacert $CA -d grant_type=client_credentials -d client_id=service-consumer $KC_MTLS/token
+# {"error":"invalid_client","error_description":"Invalid client or Invalid client credentials"}
+
+# what the producer advertises (RFC 9728)
+curl -s --cacert $CA --cert-type P12 --cert $APP:changeit https://localhost:8443/.well-known/oauth-protected-resource | jq -c
+# {"resource":"https://localhost:8443","bearer_methods_supported":["header"],"tls_client_certificate_bound_access_tokens":true,
+#  "authorization_servers":["http://localhost:8180/realms/mtls-demo"],"scopes_supported":["greetings.read"],"resource_name":"service-producer"}
+```
+
+**Design choices and limits**
+
+- **The thumbprint is not a secret.** It is in every token and computed from a public certificate.
+  The TLS handshake proves possession of the private key (`CertificateVerify`); the token only says
+  which key has to be on the other end.
+- **Bound to one certificate, not to a CN.** There are two `CN=service-consumer` keystores
+  ([section 4](#certificates)). Keycloak logs both in as `service-consumer`, but each token works
+  only with the certificate it was fetched with. In Insomnia, use the same `.p12` for
+  `localhost:8543` and `localhost:8443`.
+- **Strict producer, lenient consumer.** The producer refuses plain bearer tokens
+  (`mtls.require-certificate-bound-tokens=true`; `false` would accept them and still check bound
+  ones). The consumer's `:9443` sees no client certificates, so it accepts plain tokens and refuses
+  bound ones. That is what Spring Security's default validators do as well
+  ([`X509CertificateThumbprintValidator`][X509CertificateThumbprintValidator], used with the Nimbus
+  decoder); `KidJwtDecoder` replaces Nimbus, so here the check is explicit.
+- **`cnf` without `x5t#S256` is refused.** A token bound to something else, such as a DPoP key
+  (`cnf.jkt`), carries a proof this API can't check, so it isn't accepted as a plain bearer token.
+- **Certificate rotation.** A new certificate makes the cached token useless: the producer answers
+  `401` until the consumer fetches a new one. Both change only at restart here. With hot reload of
+  the SSL bundle (`reload-on-update`), also drop the cached token
+  (`OAuth2AuthorizedClientService#removeAuthorizedClient`).
+- **TLS termination.** The resource server must see the client certificate itself; Tomcat
+  terminates TLS here. Behind a gateway or mesh that terminates TLS, the proxy has to forward the
+  verified certificate (e.g. Envoy's `x-forwarded-client-cert`), and the service must accept that
+  header only from the proxy.
+- **Keycloak's two ports.** `KC_HOSTNAME` pins every URL in the discovery document to
+  `http://localhost:8180`, so `mtls_endpoint_aliases` (RFC 8705 §5) repeats the plain URLs. The
+  consumer therefore gets the mTLS URL from configuration (`OAUTH_MTLS_TOKEN_URI`). In production a
+  single HTTPS listener with `https-client-auth=request` serves secret-based and certificate-based
+  clients alike.
+- **DPoP instead?** [RFC 9449][rfc9449] binds a token to a key at the HTTP layer: the client signs a
+  small JWT (`DPoP` header) for every request, and the token carries `cnf.jkt`. It survives
+  TLS-terminating proxies and suits browsers and mobile apps, at the cost of a signature per request.
+  Certificate binding costs nothing per request but needs the client certificate end to end.
+
+Tests: `CertificateBoundTokenValidatorTest` and `KidJwtDecoderTest` in `oauth-jwt`; in the producer's
+`MtlsIntegrationTest`, `unboundBearerTokenIsUnauthorized`, `tokenBoundToAnotherCertificateIsUnauthorized`
+and `protectedResourceMetadataAdvertisesCertificateBoundTokens` (`FakeIssuer#boundToken` signs tokens
+bound to the test client's certificate); in the consumer, `MtlsTokenRequestTest` runs the token request
+against a fake mTLS token endpoint and checks the certificate, `client_id`, and that no secret is sent.
 
 <!-- Library classes mentioned above, linked to their source at the versions this project builds with. -->
 
 [AuthorizedClientServiceOAuth2AuthorizedClientManager]: https://github.com/spring-projects/spring-security/blob/7.1.2/oauth2/oauth2-client/src/main/java/org/springframework/security/oauth2/client/AuthorizedClientServiceOAuth2AuthorizedClientManager.java
 [OAuth2AuthorizationException]: https://github.com/spring-projects/spring-security/blob/7.1.2/oauth2/oauth2-core/src/main/java/org/springframework/security/oauth2/core/OAuth2AuthorizationException.java
 [RequestInterceptor]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/RequestInterceptor.java
+[RestClientClientCredentialsTokenResponseClient]: https://github.com/spring-projects/spring-security/blob/7.1.2/oauth2/oauth2-client/src/main/java/org/springframework/security/oauth2/client/endpoint/RestClientClientCredentialsTokenResponseClient.java
+[X509CertificateThumbprintValidator]: https://github.com/spring-projects/spring-security/blob/7.1.2/oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/X509CertificateThumbprintValidator.java
+[rfc8705]: https://www.rfc-editor.org/rfc/rfc8705
+[rfc9449]: https://www.rfc-editor.org/rfc/rfc9449
 [java-jwt]: https://github.com/auth0/java-jwt/tree/4.6.2
 [jwks-rsa]: https://github.com/auth0/jwks-rsa-java/tree/0.24.2
 

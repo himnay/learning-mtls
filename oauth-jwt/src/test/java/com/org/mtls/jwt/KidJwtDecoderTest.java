@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.auth0.jwt.JWT;
 import com.auth0.jwt.algorithms.Algorithm;
 import com.org.mtls.jwt.testing.FakeIssuer;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
@@ -22,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.jwt.JwtValidationException;
 import org.springframework.web.client.RestClient;
 
 class KidJwtDecoderTest {
@@ -209,5 +212,41 @@ class KidJwtDecoderTest {
                 .isInstanceOf(JwtException.class)
                 .isNotInstanceOf(BadJwtException.class)
                 .hasMessageContaining("Unable to download");
+    }
+
+    @Test
+    void certificateBoundTokenPassesTheExtraValidatorOnItsCertificate() throws Exception {
+        X509Certificate client;
+        try (var pem = getClass().getResourceAsStream("/certs/service-consumer.crt")) {
+            client = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(pem);
+        }
+        String x5t = CertificateBoundTokenValidator.thumbprint(client);
+        decoder.setJwtValidator(new CertificateBoundTokenValidator(() -> client, true));
+
+        // the validator sees the converted Spring Jwt: cnf is a JSON object, i.e. a Map
+        Jwt jwt = decoder.decode(issuer.boundToken(kid, "service-consumer", "service-producer", "greetings.read", x5t));
+        assertThat(jwt.getClaimAsMap("cnf")).containsEntry("x5t#S256", x5t);
+    }
+
+    @Test
+    void extraValidatorFailureIsABadJwtWithItsDescription() {
+        decoder.setJwtValidator(new CertificateBoundTokenValidator(() -> null, true));
+
+        assertThatThrownBy(() -> decoder.decode(issuer.token(kid, "a", "service-producer", "greetings.read")))
+                .isInstanceOf(JwtValidationException.class)
+                .isInstanceOf(BadJwtException.class)
+                .hasMessage("Access token is not certificate-bound (no cnf claim); this resource accepts only RFC 8705 tokens");
+    }
+
+    @Test
+    void extraValidatorRunsOnlyAfterTheSignatureIsVerified() {
+        decoder.setJwtValidator(jwt -> {
+            throw new AssertionError("validator must not see a token with a bad signature");
+        });
+        String forged = issuer.sign(kid, FakeIssuer.unpublishedKey(), b -> b.withAudience("service-producer"));
+
+        assertThatThrownBy(() -> decoder.decode(forged))
+                .isInstanceOf(BadJwtException.class)
+                .hasMessageContaining("Signature");
     }
 }

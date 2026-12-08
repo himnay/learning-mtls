@@ -27,22 +27,39 @@ services:
   # service-producer, and that Insomnia sends to both. Dev mode: plain HTTP and
   # an in-container H2 store. The realm is imported from keycloak/ on first start;
   # `docker compose down` throws it away, so the next `up` re-imports a clean copy.
+  #
+  # Two listeners:
+  #   :8180 HTTP  — issuer, discovery, JWKS, and the token endpoint for secret-based clients
+  #   :8543 HTTPS — asks for a client certificate (RFC 8705): service-consumer authenticates
+  #                 with it (tls_client_auth) and gets tokens bound to it (cnf.x5t#S256)
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
     container_name: mtls-keycloak
     command: ["start-dev", "--import-realm"]
     ports:
       - "8180:8080"   # 8180 on the host: 8080 is a common clash
+      - "8543:8443"   # 8543 on the host: 8443 is service-producer
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
       # Fixed public URL: tokens carry iss=http://localhost:8180/realms/mtls-demo
-      # however Keycloak is reached, so the services' issuer check always matches.
+      # however Keycloak is reached (also via :8543), so the services' issuer check always matches.
       KC_HOSTNAME: http://localhost:8180
       KC_HEALTH_ENABLED: "true"
       KC_LOG_LEVEL: ${KC_LOG_LEVEL:-info}   # e.g. KC_LOG_LEVEL=info,org.keycloak.services:debug
+      # HTTPS identity, issued by the demo CA (keycloak/generate-certs.sh)
+      KC_HTTPS_KEY_STORE_FILE: /opt/keycloak/conf/tls/keycloak-keystore.p12
+      KC_HTTPS_KEY_STORE_PASSWORD: ${KC_HTTPS_KEY_STORE_PASSWORD:-changeit}
+      # "request": ask every HTTPS caller for a certificate but don't require one. Keycloak then
+      # decides per client: tls_client_auth needs it, certificate-bound tokens are bound to it.
+      KC_HTTPS_CLIENT_AUTH: request
+      KC_HTTPS_TRUST_STORE_FILE: /opt/keycloak/conf/tls/truststore.p12
+      KC_HTTPS_TRUST_STORE_PASSWORD: ${KC_HTTPS_TRUST_STORE_PASSWORD:-changeit}
+      # Otherwise the management port (9000) inherits HTTPS and the plain-HTTP health check below fails
+      KC_HTTP_MANAGEMENT_SCHEME: http
     volumes:
       - ./keycloak/realm-mtls-demo.json:/opt/keycloak/data/import/realm-mtls-demo.json:ro
+      - ./keycloak/tls:/opt/keycloak/conf/tls:ro
     healthcheck:
       # The image has no curl; ask the management port (9000) with bash's /dev/tcp
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\": \"UP\"' <&3"]

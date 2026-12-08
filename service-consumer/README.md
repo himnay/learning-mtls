@@ -37,7 +37,7 @@
 | HTTP client  | Feign 13.6.1 [`@FeignClient`][FeignClient] on the JDK [`HttpClient`][HttpClient] (`feign-java11`) |
 | JSON         | Jackson 3 (`tools.jackson`, the Spring Boot 4 default)                                            |
 | TLS          | Spring Boot SSL bundles, PKCS12, TLS 1.3 / 1.2                                                    |
-| OAuth 2.0    | Spring Security 7.1: OAuth2 client (client credentials → Keycloak) + resource server (`KidJwtDecoder`, Auth0 java-jwt + jwks-rsa) |
+| OAuth 2.0    | Spring Security 7.1: OAuth2 client (client credentials → Keycloak over mTLS, RFC 8705) + resource server (`KidJwtDecoder`, Auth0 java-jwt + jwks-rsa) |
 | Boilerplate  | Lombok + Java records                                                                             |
 | Dev loop     | Spring Boot DevTools (auto-restart)                                                               |
 | Tests        | JUnit Jupiter 6, [`@WebMvcTest`][WebMvcTest], Mockito, Spring Security Test (`jwt()`)             |
@@ -50,8 +50,10 @@
 `GET /api/v1/hello/{name}` and, for each request, calls
 [`service-producer`](../service-producer/README.md) over HTTPS, presenting its own client
 certificate and validating the producer's server certificate. Each call to the producer also carries
-an access token the consumer gets from Keycloak with its own client credentials, and callers of
-`/api/v1/hello` must send a Keycloak token with scope `hello.read`
+an access token the consumer gets from Keycloak by logging in with the same client certificate
+(RFC 8705 `tls_client_auth`, no client secret). Keycloak binds the token to that certificate, so it
+works only on the consumer's own mTLS connection ([root README, 20.10](../README.md#oauth2-rfc8705)).
+Callers of `/api/v1/hello` must send a Keycloak token with scope `hello.read`
 ([root README, section 20](../README.md#oauth2)).
 
 ```mermaid
@@ -60,8 +62,8 @@ flowchart LR
     subgraph consumer ["service-consumer :9443"]
         hc[HelloController] --> pc["ProducerClient<br/>@FeignClient"] --> rc["Feign Http2Client → JDK HttpClient<br/>SSL bundle: service-consumer"]
     end
-    pc -.->|"client credentials grant<br/>token cached until shortly before expiry"| kc["Keycloak :8180<br/>realm mtls-demo"]
-    rc -- "HTTPS + client cert CN=service-consumer<br/>+ Bearer token, scope greetings.read<br/>verifies server cert against truststore" --> producer["service-producer :8443<br/>client-auth=need"]
+    pc -.->|"client credentials, mTLS client auth (RFC 8705)<br/>token bound to the cert, cached until shortly before expiry"| kc["Keycloak :8543 (HTTPS + client cert)<br/>realm mtls-demo"]
+    rc -- "HTTPS + client cert CN=service-consumer<br/>+ Bearer token bound to that cert, scope greetings.read<br/>verifies server cert against truststore" --> producer["service-producer :8443<br/>client-auth=need"]
     producer --> db[(PostgreSQL)]
 ```
 
@@ -71,6 +73,8 @@ Both sides validate each other:
 |---|---|---|
 | consumer → producer server cert | consumer's Feign client (JDK [`HttpClient`][HttpClient]) | `ssl/truststore.p12` (demo root CA) + hostname (`localhost` SAN) |
 | producer ← consumer client cert | producer's Tomcat + CN filter | producer truststore + `mtls.allowed-client-cns` |
+| consumer → Keycloak `:8543` server cert | the token client's JDK `HttpClient`, same SSL bundle | `ssl/truststore.p12` + hostname (`localhost` SAN) |
+| Keycloak ← consumer client cert | Keycloak's HTTPS listener + `client-x509` authenticator | `keycloak/tls/truststore.p12` + subject DN `O=com.org,CN=service-consumer` |
 
 <a id="features-used"></a>
 ## <span style="color:hsl(193,80%,58%)">3. ✨ <a name="h-03-features-used"><img src="images/icons/heading/README/03-features-used.svg" height="36" align="middle" alt="Features used"></a></span>
@@ -83,8 +87,8 @@ Both sides validate each other:
 | **Per-client Feign configuration** | `config/ProducerFeignConfiguration` | [`feign.Client`][Client] bean: Feign's [`Http2Client`][Http2Client] over a JDK [`HttpClient`][HttpClient] that Boot's [`JdkHttpClientBuilder`][JdkHttpClientBuilder] builds from [`HttpClientSettings.ofSslBundle(...)`][HttpClientSettings]. It carries the client cert, trust, TLS protocols and connect timeout. [`Request.Options`][Request] sets the per-request timeouts. Not a [`@Configuration`][Configuration], so its beans stay in this client's Feign context. |
 | **[`@ConfigurationProperties`][ConfigurationProperties] record** | `config/ProducerClientProperties` | Type-safe `clients.producer.*` (base URL, bundle name, timeout with [`@DefaultValue`][DefaultValue]); `@FeignClient(url = "${clients.producer.base-url}")` reads the URL. |
 | **[`@RestControllerAdvice`][RestControllerAdvice] → Problem Details** | `exception/UpstreamExceptionHandler` | Handshake / IO failures → `502`, no token from Keycloak → `502`, upstream `404` → `404`, other upstream errors → `502`, all as RFC 9457 JSON. |
-| **OAuth 2.0 client credentials** | `config/ProducerClientConfig`, `config/ProducerFeignConfiguration` | `AuthorizedClientServiceOAuth2AuthorizedClientManager` gets and caches a token for registration `service-producer` (scope `greetings.read`); a Feign `RequestInterceptor` sends it as `Authorization: Bearer`. |
-| **OAuth 2.0 resource server** | `config/SecurityConfig` | `/api/v1/hello/**` needs `aud` = `service-consumer` and scope `hello.read`; `KidJwtDecoder` picks the key by `kid`. Actuator stays open. |
+| **OAuth 2.0 client credentials** | `config/ProducerClientConfig`, `config/ProducerFeignConfiguration` | `AuthorizedClientServiceOAuth2AuthorizedClientManager` gets and caches a token for registration `service-producer` (scope `greetings.read`); a Feign `RequestInterceptor` sends it as `Authorization: Bearer`. The token request goes to Keycloak's mTLS port through a `RestClientClientCredentialsTokenResponseClient` on the same SSL bundle: `tls_client_auth` (RFC 8705), no secret, token bound to the certificate. |
+| **OAuth 2.0 resource server** | `config/SecurityConfig` | `/api/v1/hello/**` needs `aud` = `service-consumer` and scope `hello.read`; `KidJwtDecoder` picks the key by `kid`; `CertificateBoundTokenValidator` refuses certificate-bound tokens, since `:9443` sees no client certificate. Actuator stays open. |
 | **Lombok** | [`@RequiredArgsConstructor`][RequiredArgsConstructor], [`@Slf4j`][Slf4j] | No hand-written constructors or logger fields. |
 | **Records** | `Greeting`, `HelloResponse`, properties | Immutable DTOs. |
 | **DevTools** | root `pom.xml` (runtime, optional) | Auto-restart on recompile; not packaged into the jar. |
@@ -223,7 +227,7 @@ from the token we sent the producer. Without a token: `401`; with a token lackin
 | Upstream outcome | Exception | Consumer response |
 |---|---|---|
 | TLS handshake fails (untrusted producer cert, producer rejects our cert), connection refused, timeout | [`feign.RetryableException`][RetryableException] (Feign wraps the [`IOException`][IOException]) | `502` — `service-producer unreachable or TLS handshake failed` |
-| Keycloak unreachable or refuses our client credentials (no call to the producer is made) | `OAuth2AuthorizationException` | `502` — `Could not obtain an access token for service-producer` |
+| Keycloak unreachable or refuses our client certificate (no call to the producer is made) | `OAuth2AuthorizationException` | `502` — `Could not obtain an access token for service-producer` |
 | Producer `404` (unknown language) | [`FeignException.NotFound`][FeignException] | `404` — `Greeting not found upstream` |
 | Producer `401`/`403` or any other error | `FeignException` | `502` — `service-producer responded <status>`, e.g. `service-producer responded 403` |
 
@@ -242,14 +246,16 @@ Every error body is `application/problem+json`, for example:
 | `SSL_KEYSTORE_LOCATION` | `classpath:ssl/service-consumer-keystore.p12` | Override to `file:/path` for mounted secrets |
 | `SSL_TRUSTSTORE_LOCATION` | `classpath:ssl/truststore.p12` | Same |
 | `KEYSTORE_PASSWORD` / `TRUSTSTORE_PASSWORD` | `changeit` | Store passwords |
-| `OAUTH_ISSUER_URI` | `http://localhost:8180/realms/mtls-demo` | Keycloak realm: issuer of inbound tokens and base of the token endpoint |
-| `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` | `service-consumer` / `service-consumer-secret` | Our client credentials for tokens to the producer |
+| `OAUTH_ISSUER_URI` | `http://localhost:8180/realms/mtls-demo` | Keycloak realm: issuer of inbound tokens; discovery + JWKS are read from here |
+| `OAUTH_CLIENT_ID` | `service-consumer` | Our client id for tokens to the producer. No secret: the keystore's certificate authenticates us (`tls_client_auth`) |
+| `OAUTH_MTLS_TOKEN_URI` | `https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token` | Keycloak's token endpoint on its HTTPS port that asks for a client certificate |
 
 | Property | Value |
 |---|---|
 | `server.port` | `9443` |
 | `spring.security.oauth2.resourceserver.jwt.audiences` | `service-consumer` |
 | `spring.security.oauth2.client.registration.service-producer.scope` | `greetings.read` |
+| `spring.security.oauth2.client.registration.service-producer.client-authentication-method` | `tls_client_auth` |
 | `clients.producer.oauth2-registration-id` | `service-producer` |
 | `clients.producer.ssl-bundle` | `service-consumer` |
 | `clients.producer.timeout` | `5s`: connect timeout of the JDK [`HttpClient`][HttpClient] and Feign's per-request read timeout |
@@ -260,6 +266,8 @@ Every error body is `application/problem+json`, for example:
 Start [`service-producer`](../service-producer/README.md#running-locally) first, then:
 
 ```bash
+# at the repo root, first (and after oauth-jwt changes): the run below reads oauth-jwt from ~/.m2
+mvn install -DskipTests
 cd service-consumer
 mvn spring-boot:run                               # DevTools restarts on recompile
 
@@ -293,7 +301,7 @@ Inbound HTTPS on `:9443` keeps working because the truststore is only used for o
 ## <span style="color:hsl(120,60%,45%)">9. 🧪 <a name="h-09-testing"><img src="images/icons/heading/README/09-testing.svg" height="36" align="middle" alt="Testing"></a></span>
 
 ```bash
-mvn -pl service-consumer verify
+mvn -pl service-consumer -am verify   # -am builds oauth-jwt too
 ```
 
 `HelloControllerTest` ([`@WebMvcTest`][WebMvcTest] with `SecurityConfig` imported, `ProducerClient`
@@ -308,6 +316,14 @@ mocked with [`@MockitoBean`][MockitoBean], tokens simulated with Spring Security
 | `tokenEndpointFailureBecomesBadGateway` | `OAuth2AuthorizationException` → `502`, `Could not obtain an access token for service-producer` |
 | `missingAccessTokenIsUnauthorized` | no token → `401` |
 | `tokenWithoutHelloScopeIsForbidden` | token with `SCOPE_greetings.read` only → `403` |
+
+`MtlsTokenRequestTest` ([`@SpringBootTest`][SpringBootTest]) checks the RFC 8705 token request. It
+starts a fake token endpoint, a JDK `HttpsServer` on `127.0.0.1` that requires a client certificate
+and trusts `ssl/truststore.p12`, and points `oauth.mtls-token-uri` at it:
+
+| Test | Expected |
+|---|---|
+| `tokenRequestAuthenticatesWithTheFeignBundlesCertificateAndNoSecret` | The handshake carries the SSL bundle's certificate (`O=com.org,CN=service-consumer`). The form has `grant_type`, `client_id` and `scope`, but no `client_secret` or `client_assertion`, and there is no `Authorization` header. The returned token is the one the manager hands out |
 
 No automated test drives this module's Feign client + SSL bundle against a live producer. The mTLS
 handshake is tested from the producer side: `service-producer`'s `MtlsIntegrationTest` uses the
@@ -328,7 +344,7 @@ service-consumer
     │   │   ├── client
     │   │   │   └── ProducerClient.java              @FeignClient → GET /api/v1/greetings/{name}
     │   │   ├── config
-    │   │   │   ├── ProducerClientConfig.java        @EnableFeignClients + OAuth2AuthorizedClientManager
+    │   │   │   ├── ProducerClientConfig.java        @EnableFeignClients + OAuth2AuthorizedClientManager, mTLS token client
     │   │   │   ├── ProducerClientProperties.java    clients.producer.*
     │   │   │   ├── ProducerFeignConfiguration.java  feign.Client on the SSL bundle, timeouts, bearer-token interceptor
     │   │   │   └── SecurityConfig.java              resource server for /api/v1/hello, KidJwtDecoder bean
@@ -343,7 +359,9 @@ service-consumer
     │       ├── application.yml
     │       ├── banner.txt
     │       └── ssl/generate-certs.sh, service-consumer-keystore.p12, truststore.p12
-    └── test/java/com/org/mtls/consumer/controller/HelloControllerTest.java
+    └── test/java/com/org/mtls/consumer
+        ├── config/MtlsTokenRequestTest.java         RFC 8705 token request against a fake mTLS endpoint
+        └── controller/HelloControllerTest.java
 ```
 
 <a id="production-notes"></a>
@@ -352,7 +370,7 @@ service-consumer
 - The committed `.p12` files are **demo-only**; mount real stores and set `SSL_*_LOCATION=file:/…`.
 - Replace `changeit`; inject store passwords from a secret manager.
 - Inbound `:9443` is one-way TLS plus a bearer token. Add `server.ssl.client-auth: need` if callers must also present certificates.
-- Take `OAUTH_CLIENT_SECRET` from a secret manager, or replace the shared secret with `private_key_jwt` / mTLS client authentication (RFC 8705).
+- No client secret to protect: the consumer logs in to Keycloak with its certificate (RFC 8705), and its tokens are bound to it. A new certificate makes a cached token useless (the producer answers `401` until a new one is fetched). Both change only at restart here; with `reload-on-update` on the SSL bundle, also drop the cached token (`OAuth2AuthorizedClientService#removeAuthorizedClient`).
 - For real traffic, add circuit breaking with `spring.cloud.openfeign.circuitbreaker.enabled=true` plus a
   Spring Cloud CircuitBreaker implementation (e.g. Resilience4j). Add an explicit [`Retryer`][Retryer] only for idempotent calls.
 
@@ -1071,6 +1089,7 @@ Signature algorithms in general: [root README — digital signatures](../README.
 [Retryer]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/Retryer.java
 [SingletonSupplier]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-core/src/main/java/org/springframework/util/function/SingletonSupplier.java
 [Slf4j]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/extern/slf4j/Slf4j.java
+[SpringBootTest]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot-test/src/main/java/org/springframework/boot/test/context/SpringBootTest.java
 [SslAutoConfiguration]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot-autoconfigure/src/main/java/org/springframework/boot/autoconfigure/ssl/SslAutoConfiguration.java
 [SslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundle.java
 [SslBundles]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundles.java
