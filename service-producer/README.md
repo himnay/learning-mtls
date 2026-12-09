@@ -495,7 +495,7 @@ mvn -pl service-producer -am verify  # needs a Docker daemon (Testcontainers); -
 ```
 
 `MtlsIntegrationTest` starts the app on a random HTTPS port against a Testcontainers
-`postgres:19beta3` (Flyway applies V1/V2). It sets `jasypt.encryptor.password` itself, so no env var
+`postgres:19` (Flyway applies V1/V2). It sets `jasypt.encryptor.password` itself, so no env var
 is needed. Keycloak isn't needed either: `FakeIssuer` (test-jar of [`oauth-jwt`](../oauth-jwt/README.md))
 serves a discovery document and a JWKS on a random port, the test points `issuer-uri` at it, and
 signs the tokens, bound to the test client's certificate (`FakeIssuer#boundToken`, thumbprint taken
