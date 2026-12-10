@@ -1849,6 +1849,51 @@ consumer supplies its own [`feign.Client`][Client] ([consumer README](service-co
 | `server.ssl.bundle` | Server uses this bundle |
 | `server.ssl.client-auth` | `none` / `want` (ask, don't require) / **`need`** (require) |
 
+#### Q&A — IntelliJ says `key` is not expected here. Is it in the wrong place?
+
+**Q: IntelliJ flags `key:` under `spring.ssl.bundle.jks.service-producer` as not expected here. Is
+`key` in the right place, and does anything need fixing in IntelliJ?**
+
+**A:** `key` is in the right place, and nothing needs fixing. `key.alias` sits directly under the
+bundle name, next to `keystore`, `truststore` and `options`:
+
+```yaml
+spring:
+  ssl:
+    bundle:
+      jks:
+        service-producer:            # bundle name
+          key:
+            alias: service-producer  # which PrivateKeyEntry of the keystore to use
+          keystore: …
+          truststore: …
+          options: …
+```
+
+- **Spring Boot's classes say so.** In Spring Boot 4.1.2, `JksSslBundleProperties` extends
+  `SslBundleProperties`, whose `getKey()` returns a `Key` with `alias` and `password`
+  (`key.password` is for a key entry whose password differs from the store's).
+- **Binding it proves it.** Loading this `application.yml` with Spring Boot's own `Binder` and
+  building the bundle with `PropertiesSslBundle` gave:
+
+  | Case | `key.alias` Boot read | Result |
+  |---|---|---|
+  | The YAML as it is | `service-producer` | `SSLContext` built with that key |
+  | Same path, alias set to `nope` | `nope` | `Keystore does not contain alias 'nope'` |
+  | `key` moved under `keystore:` | `null` | `SSLContext` built, the alias silently ignored |
+
+  The second row shows that Spring Boot reads the alias from exactly this path. The third row is
+  the real trap: a misplaced property raises no error, and it only "works" because the keystore
+  holds a single key.
+- **Why IntelliJ warns.** Spring Boot's configuration metadata describes `spring.ssl.bundle.jks`
+  only as a `Map<String, JksSslBundleProperties>`, so the IDE has to inspect that class itself.
+  `keystore` and `truststore` are declared on it; `key`, `options`, `protocol` and
+  `reload-on-update` are inherited from `SslBundleProperties`. The IDE most likely misses the
+  inherited ones (IntelliJ IDEA 2026.2, as of 2026).
+- **What to do.** Ignore the warning, or put the cursor on `key`, press Alt+Enter and pick a
+  "Suppress for…" option. Avoid "Disable inspection", which also hides real typos, and don't move
+  `key` to quiet the IDE.
+
 <a id="secrets-at-rest"></a>
 ## <span style="color:hsl(240,80%,65%)">13. 🔑 <a name="h-13-secrets-at-rest-jasypt-enc"><img src="images/icons/heading/README/13-secrets-at-rest-jasypt-enc.svg" height="36" align="middle" alt="Secrets at rest — Jasypt ENC(...)"></a></span>
 
