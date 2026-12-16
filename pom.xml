@@ -16,15 +16,18 @@
     <version>0.0.1-SNAPSHOT</version>
     <packaging>pom</packaging>
     <name>learning-mtls</name>
-    <description>Mutual-TLS demo — service-consumer calls service-producer over HTTPS with client certificates</description>
+    <description>Mutual-TLS + OAuth 2.0 demo — service-consumer calls service-producer over HTTPS with client certificates and Keycloak access tokens</description>
 
     <modules>
+        <module>oauth-jwt</module>
         <module>service-producer</module>
         <module>service-consumer</module>
     </modules>
 
     <properties>
         <jasypt-spring-boot.version>4.0.4</jasypt-spring-boot.version>
+        <java-jwt.version>4.6.2</java-jwt.version>
+        <jwks-rsa.version>0.24.2</jwks-rsa.version>
     </properties>
 
     <dependencyManagement>
@@ -33,6 +36,21 @@
                 <groupId>com.github.ulisesbocchio</groupId>
                 <artifactId>jasypt-spring-boot-starter</artifactId>
                 <version>${jasypt-spring-boot.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.org.mtls</groupId>
+                <artifactId>oauth-jwt</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.auth0</groupId>
+                <artifactId>java-jwt</artifactId>
+                <version>${java-jwt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.auth0</groupId>
+                <artifactId>jwks-rsa</artifactId>
+                <version>${jwks-rsa.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

@@ -30,6 +30,27 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-http-client</artifactId>
         </dependency>
+        <!-- OAuth 2.0 client: fetches client-credentials tokens from Keycloak for calls to service-producer -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-client</artifactId>
+        </dependency>
+        <!-- OAuth 2.0 resource server: protects this service's own API with Keycloak-issued JWTs -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+        <!-- JwtDecoder on Auth0 java-jwt + jwks-rsa: picks the Keycloak signing key by the token's kid -->
+        <dependency>
+            <groupId>com.org.mtls</groupId>
+            <artifactId>oauth-jwt</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

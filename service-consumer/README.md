@@ -1,6 +1,7 @@
-# <span style="color:hsl(200,80%,58%)">service-consumer — mTLS REST Client</span>
+# <span style="color:hsl(200,80%,58%)">service-consumer — mTLS + OAuth 2.0 REST Client</span>
 
-## <span style="color:hsl(141,80%,58%)">Table of contents</span>
+<a id="table-of-contents"></a>
+## <span style="color:hsl(141,80%,58%)"><a name="h-00-table-of-contents"><img src="images/icons/heading/README/00-table-of-contents.svg" height="36" align="middle" alt="Table of contents"></a></span>
 
 1. 🧰 [Stack](#stack)
 2. 🎯 [What this service does](#what-this-service-does)
@@ -25,37 +26,44 @@
     - 12.9 [What is signing during the TLS handshake, and why does it need a private key?](#qa-handshake-signing)
 
 <a id="stack"></a>
-## <span style="color:hsl(278,80%,58%)">1. 🧰 Stack</span>
+## <span style="color:hsl(278,80%,58%)">1. 🧰 <a name="h-01-stack"><img src="images/icons/heading/README/01-stack.svg" height="36" align="middle" alt="Stack"></a></span>
 
 | Component    | Version / Detail                                                                                  |
 |--------------|---------------------------------------------------------------------------------------------------|
 | Java         | 27 (`maven.compiler.release` from super-pom; needs JDK 27+)                                       |
 | Spring Boot  | 4.1.2 (via `learning-mtls` → `super-pom`)                                                         |
-| Spring Cloud | 2025.1.3 (via `learning-bom`): OpenFeign 5.0.3                                                    |
+| Spring Cloud | 2025.1.4 (via `learning-bom`): OpenFeign 5.0.4                                                    |
 | Web          | Spring MVC on embedded Tomcat, HTTPS (port `9443`)                                                |
 | HTTP client  | Feign 13.6.1 [`@FeignClient`][FeignClient] on the JDK [`HttpClient`][HttpClient] (`feign-java11`) |
 | JSON         | Jackson 3 (`tools.jackson`, the Spring Boot 4 default)                                            |
 | TLS          | Spring Boot SSL bundles, PKCS12, TLS 1.3 / 1.2                                                    |
+| OAuth 2.0    | Spring Security 7.1: OAuth2 client (client credentials → Keycloak over mTLS, RFC 8705) + resource server (`KidJwtDecoder`, Auth0 java-jwt + jwks-rsa) |
 | Boilerplate  | Lombok + Java records                                                                             |
 | Dev loop     | Spring Boot DevTools (auto-restart)                                                               |
-| Tests        | JUnit Jupiter 6, [`@WebMvcTest`][WebMvcTest], Mockito                                             |
+| Tests        | JUnit Jupiter 6, [`@WebMvcTest`][WebMvcTest], Mockito, Spring Security Test (`jwt()`)             |
 | Build        | Maven 3.9+                                                                                        |
 
 <a id="what-this-service-does"></a>
-## <span style="color:hsl(56,80%,50%)">2. 🎯 What this service does</span>
+## <span style="color:hsl(56,80%,50%)">2. 🎯 <a name="h-02-what-this-service-does"><img src="images/icons/heading/README/02-what-this-service-does.svg" height="36" align="middle" alt="What this service does"></a></span>
 
 `service-consumer` is the **client side** of the mTLS pair. It exposes
 `GET /api/v1/hello/{name}` and, for each request, calls
 [`service-producer`](../service-producer/README.md) over HTTPS, presenting its own client
-certificate and validating the producer's server certificate.
+certificate and validating the producer's server certificate. Each call to the producer also carries
+an access token the consumer gets from Keycloak by logging in with the same client certificate
+(RFC 8705 `tls_client_auth`, no client secret). Keycloak binds the token to that certificate, so it
+works only on the consumer's own mTLS connection ([root README, 20.10](../README.md#oauth2-rfc8705)).
+Callers of `/api/v1/hello` must send a Keycloak token with scope `hello.read`
+([root README, section 20](../README.md#oauth2)).
 
 ```mermaid
 flowchart LR
-    user["Browser / curl"] -- "HTTPS (one-way TLS)" --> consumer
+    user["Browser / curl"] -- "HTTPS (one-way TLS)<br/>+ Bearer token, scope hello.read" --> consumer
     subgraph consumer ["service-consumer :9443"]
         hc[HelloController] --> pc["ProducerClient<br/>@FeignClient"] --> rc["Feign Http2Client → JDK HttpClient<br/>SSL bundle: service-consumer"]
     end
-    rc -- "HTTPS + client cert CN=service-consumer<br/>verifies server cert against truststore" --> producer["service-producer :8443<br/>client-auth=need"]
+    pc -.->|"client credentials, mTLS client auth (RFC 8705)<br/>token bound to the cert, cached until shortly before expiry"| kc["Keycloak :8543 (HTTPS + client cert)<br/>realm mtls-demo"]
+    rc -- "HTTPS + client cert CN=service-consumer<br/>+ Bearer token bound to that cert, scope greetings.read<br/>verifies server cert against truststore" --> producer["service-producer :8443<br/>client-auth=need"]
     producer --> db[(PostgreSQL)]
 ```
 
@@ -65,9 +73,11 @@ Both sides validate each other:
 |---|---|---|
 | consumer → producer server cert | consumer's Feign client (JDK [`HttpClient`][HttpClient]) | `ssl/truststore.p12` (demo root CA) + hostname (`localhost` SAN) |
 | producer ← consumer client cert | producer's Tomcat + CN filter | producer truststore + `mtls.allowed-client-cns` |
+| consumer → Keycloak `:8543` server cert | the token client's JDK `HttpClient`, same SSL bundle | `ssl/truststore.p12` + hostname (`localhost` SAN) |
+| Keycloak ← consumer client cert | Keycloak's HTTPS listener + `client-x509` authenticator | `keycloak/tls/truststore.p12` + subject DN `O=com.org,CN=service-consumer` |
 
 <a id="features-used"></a>
-## <span style="color:hsl(193,80%,58%)">3. ✨ Features used</span>
+## <span style="color:hsl(193,80%,58%)">3. ✨ <a name="h-03-features-used"><img src="images/icons/heading/README/03-features-used.svg" height="36" align="middle" alt="Features used"></a></span>
 
 | Feature | Where | Why |
 |---|---|---|
@@ -76,7 +86,9 @@ Both sides validate each other:
 | **[`@EnableFeignClients(clients = ProducerClient.class)`][EnableFeignClients]** | `config/ProducerClientConfig` | Registers just this client. Kept off the application class so [`@WebMvcTest`][WebMvcTest] slices don't create Feign clients. |
 | **Per-client Feign configuration** | `config/ProducerFeignConfiguration` | [`feign.Client`][Client] bean: Feign's [`Http2Client`][Http2Client] over a JDK [`HttpClient`][HttpClient] that Boot's [`JdkHttpClientBuilder`][JdkHttpClientBuilder] builds from [`HttpClientSettings.ofSslBundle(...)`][HttpClientSettings]. It carries the client cert, trust, TLS protocols and connect timeout. [`Request.Options`][Request] sets the per-request timeouts. Not a [`@Configuration`][Configuration], so its beans stay in this client's Feign context. |
 | **[`@ConfigurationProperties`][ConfigurationProperties] record** | `config/ProducerClientProperties` | Type-safe `clients.producer.*` (base URL, bundle name, timeout with [`@DefaultValue`][DefaultValue]); `@FeignClient(url = "${clients.producer.base-url}")` reads the URL. |
-| **[`@RestControllerAdvice`][RestControllerAdvice] → Problem Details** | `exception/UpstreamExceptionHandler` | Handshake / IO failures → `502`, upstream `404` → `404`, other upstream errors → `502`, all as RFC 9457 JSON. |
+| **[`@RestControllerAdvice`][RestControllerAdvice] → Problem Details** | `exception/UpstreamExceptionHandler` | Handshake / IO failures → `502`, no token from Keycloak → `502`, upstream `404` → `404`, other upstream errors → `502`, all as RFC 9457 JSON. |
+| **OAuth 2.0 client credentials** | `config/ProducerClientConfig`, `config/ProducerFeignConfiguration` | `AuthorizedClientServiceOAuth2AuthorizedClientManager` gets and caches a token for registration `service-producer` (scope `greetings.read`); a Feign `RequestInterceptor` sends it as `Authorization: Bearer`. The token request goes to Keycloak's mTLS port through a `RestClientClientCredentialsTokenResponseClient` on the same SSL bundle: `tls_client_auth` (RFC 8705), no secret, token bound to the certificate. |
+| **OAuth 2.0 resource server** | `config/SecurityConfig` | `/api/v1/hello/**` needs `aud` = `service-consumer` and scope `hello.read`; `KidJwtDecoder` picks the key by `kid`; `CertificateBoundTokenValidator` refuses certificate-bound tokens, since `:9443` sees no client certificate. Actuator stays open. |
 | **Lombok** | [`@RequiredArgsConstructor`][RequiredArgsConstructor], [`@Slf4j`][Slf4j] | No hand-written constructors or logger fields. |
 | **Records** | `Greeting`, `HelloResponse`, properties | Immutable DTOs. |
 | **DevTools** | root `pom.xml` (runtime, optional) | Auto-restart on recompile; not packaged into the jar. |
@@ -84,7 +96,7 @@ Both sides validate each other:
 | **Custom banner** | `src/main/resources/banner.txt` | Name, versions, port at startup. |
 
 <a id="how-the-consumer-does-mutual-tls"></a>
-## <span style="color:hsl(331,80%,58%)">4. 🔐 How the consumer does mutual TLS</span>
+## <span style="color:hsl(331,80%,58%)">4. 🔐 <a name="h-04-how-the-consumer-does-mutual-tls"><img src="images/icons/heading/README/04-how-the-consumer-does-mutual-tls.svg" height="36" align="middle" alt="How the consumer does mutual TLS"></a></span>
 
 ### <span style="color:hsl(20,80%,58%)">4.1 Key material</span>
 
@@ -163,6 +175,12 @@ public class ProducerFeignConfiguration {        // deliberately not a @Configur
   Feign's [`Request.Options`][Request] supplies it per request instead.
 - **Retries:** Spring Cloud OpenFeign's default [`Retryer`][Retryer] is `NEVER_RETRY`, so a failed handshake
   is not retried.
+- **A third bean, `producerBearerTokenInterceptor`, adds the access token.** It's a Feign
+  `RequestInterceptor`, left out of the snippet because it has nothing to do with TLS. For every
+  call it asks the `OAuth2AuthorizedClientManager` for a token
+  (`OAuth2AuthorizeRequest.withClientRegistrationId(id).principal(id)`: no end user, the client
+  acts for itself) and sets `Authorization: Bearer <token>`. The manager caches the token until
+  shortly before it expires, so Keycloak sees one token request per token lifetime, not one per call.
 
 Hostname verification stays **on**: the producer cert's SAN must match the host in
 `clients.producer.base-url`.
@@ -172,40 +190,46 @@ Hostname verification stays **on**: the producer cert's SAN must match the host 
 > bundle included, with `spring.http.serviceclient.<group>.ssl.bundle`; no custom client bean needed.
 
 <a id="api"></a>
-## <span style="color:hsl(300,70%,60%)">5. 🌐 API</span>
+## <span style="color:hsl(300,70%,60%)">5. 🌐 <a name="h-05-api"><img src="images/icons/heading/README/05-api.svg" height="36" align="middle" alt="API"></a></span>
 
-### `GET /api/v1/hello/{name}?lang={code}`
+### <span style="color:hsl(20,80%,58%)">`GET /api/v1/hello/{name}?lang={code}`</span>
 
 | Param | In | Default | Description |
 |---|---|---|---|
 | `name` | path | — | Name to greet |
 | `lang` | query | `en` | Passed through to the producer |
+| `Authorization` | header | — | `Bearer <access token>` from Keycloak with scope `hello.read` (e.g. client `insomnia-client`) |
 
 **200**
 
 ```json
 {
   "consumer": "service-consumer",
+  "callerClientId": "insomnia-client",
   "upstream": {
     "message": "Bonjour, himansu !",
     "language": "fr",
     "servedBy": "service-producer",
     "callerCn": "service-consumer",
+    "callerClientId": "service-consumer",
     "timestamp": "2026-09-23T18:41:56.596346460Z"
   }
 }
 ```
 
 `upstream.callerCn` is the CN the **producer** read from our client certificate — proof that mTLS happened.
+`callerClientId` is the OAuth client of the token that called us; `upstream.callerClientId` is ours,
+from the token we sent the producer. Without a token: `401`; with a token lacking `hello.read`: `403`.
 
 <a id="error-mapping"></a>
-## <span style="color:hsl(0,70%,60%)">6. 🚨 Error mapping</span>
+## <span style="color:hsl(0,70%,60%)">6. 🚨 <a name="h-06-error-mapping"><img src="images/icons/heading/README/06-error-mapping.svg" height="36" align="middle" alt="Error mapping"></a></span>
 
 | Upstream outcome | Exception | Consumer response |
 |---|---|---|
 | TLS handshake fails (untrusted producer cert, producer rejects our cert), connection refused, timeout | [`feign.RetryableException`][RetryableException] (Feign wraps the [`IOException`][IOException]) | `502` — `service-producer unreachable or TLS handshake failed` |
+| Keycloak unreachable or refuses our client certificate (no call to the producer is made) | `OAuth2AuthorizationException` | `502` — `Could not obtain an access token for service-producer` |
 | Producer `404` (unknown language) | [`FeignException.NotFound`][FeignException] | `404` — `Greeting not found upstream` |
-| Producer `403` or any other error | `FeignException` | `502` — `service-producer responded <status>`, e.g. `service-producer responded 403` |
+| Producer `401`/`403` or any other error | `FeignException` | `502` — `service-producer responded <status>`, e.g. `service-producer responded 403` |
 
 Every error body is `application/problem+json`, for example:
 
@@ -214,7 +238,7 @@ Every error body is `application/problem+json`, for example:
 ```
 
 <a id="configuration-reference"></a>
-## <span style="color:hsl(30,80%,55%)">7. ⚙️ Configuration reference</span>
+## <span style="color:hsl(30,80%,55%)">7. ⚙️ <a name="h-07-configuration-reference"><img src="images/icons/heading/README/07-configuration-reference.svg" height="36" align="middle" alt="Configuration reference"></a></span>
 
 | Env var | Default | Purpose |
 |---|---|---|
@@ -222,24 +246,36 @@ Every error body is `application/problem+json`, for example:
 | `SSL_KEYSTORE_LOCATION` | `classpath:ssl/service-consumer-keystore.p12` | Override to `file:/path` for mounted secrets |
 | `SSL_TRUSTSTORE_LOCATION` | `classpath:ssl/truststore.p12` | Same |
 | `KEYSTORE_PASSWORD` / `TRUSTSTORE_PASSWORD` | `changeit` | Store passwords |
+| `OAUTH_ISSUER_URI` | `http://localhost:8180/realms/mtls-demo` | Keycloak realm: issuer of inbound tokens; discovery + JWKS are read from here |
+| `OAUTH_CLIENT_ID` | `service-consumer` | Our client id for tokens to the producer. No secret: the keystore's certificate authenticates us (`tls_client_auth`) |
+| `OAUTH_MTLS_TOKEN_URI` | `https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token` | Keycloak's token endpoint on its HTTPS port that asks for a client certificate |
 
 | Property | Value |
 |---|---|
 | `server.port` | `9443` |
+| `spring.security.oauth2.resourceserver.jwt.audiences` | `service-consumer` |
+| `spring.security.oauth2.client.registration.service-producer.scope` | `greetings.read` |
+| `spring.security.oauth2.client.registration.service-producer.client-authentication-method` | `tls_client_auth` |
+| `clients.producer.oauth2-registration-id` | `service-producer` |
 | `clients.producer.ssl-bundle` | `service-consumer` |
 | `clients.producer.timeout` | `5s`: connect timeout of the JDK [`HttpClient`][HttpClient] and Feign's per-request read timeout |
 
 <a id="running-locally"></a>
-## <span style="color:hsl(200,80%,55%)">8. 🚀 Running locally</span>
+## <span style="color:hsl(200,80%,55%)">8. 🚀 <a name="h-08-running-locally"><img src="images/icons/heading/README/08-running-locally.svg" height="36" align="middle" alt="Running locally"></a></span>
 
 Start [`service-producer`](../service-producer/README.md#running-locally) first, then:
 
 ```bash
+# at the repo root, first (and after oauth-jwt changes): the run below reads oauth-jwt from ~/.m2
+mvn install -DskipTests
 cd service-consumer
 mvn spring-boot:run                               # DevTools restarts on recompile
 
 # from certs/out (fresh clone? create the PEMs first: root README → Quick start, step 3)
-curl --cacert ca.crt "https://localhost:9443/api/v1/hello/himansu?lang=fr"
+TOKEN=$(curl -s -d grant_type=client_credentials -d client_id=insomnia-client \
+  -d client_secret=insomnia-client-secret \
+  http://localhost:8180/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
+curl --cacert ca.crt -H "Authorization: Bearer $TOKEN" "https://localhost:9443/api/v1/hello/himansu?lang=fr"
 ```
 
 Verify the consumer really validates the producer. Stop the consumer, then restart it with a
@@ -253,7 +289,7 @@ keytool -importcert -noprompt -alias rogue -file /tmp/rogue.crt \
   -keystore /tmp/other-truststore.p12 -storetype PKCS12 -storepass changeit
 
 SSL_TRUSTSTORE_LOCATION=file:/tmp/other-truststore.p12 mvn spring-boot:run
-curl -k https://localhost:9443/api/v1/hello/x
+curl -k -H "Authorization: Bearer $TOKEN" https://localhost:9443/api/v1/hello/x
 # 502 {"detail":"service-producer unreachable or TLS handshake failed", …}
 # log: (certificate_unknown) PKIX path building failed … unable to find valid certification path to requested target executing GET https://…
 ```
@@ -262,13 +298,14 @@ Inbound HTTPS on `:9443` keeps working because the truststore is only used for o
 `:9443` doesn't request client certificates.
 
 <a id="testing"></a>
-## <span style="color:hsl(120,60%,45%)">9. 🧪 Testing</span>
+## <span style="color:hsl(120,60%,45%)">9. 🧪 <a name="h-09-testing"><img src="images/icons/heading/README/09-testing.svg" height="36" align="middle" alt="Testing"></a></span>
 
 ```bash
-mvn -pl service-consumer verify
+mvn -pl service-consumer -am verify   # -am builds oauth-jwt too
 ```
 
-`HelloControllerTest` ([`@WebMvcTest`][WebMvcTest], `ProducerClient` mocked with [`@MockitoBean`][MockitoBean]):
+`HelloControllerTest` ([`@WebMvcTest`][WebMvcTest] with `SecurityConfig` imported, `ProducerClient`
+mocked with [`@MockitoBean`][MockitoBean], tokens simulated with Spring Security Test's `jwt()`):
 
 | Test | Expected |
 |---|---|
@@ -276,6 +313,17 @@ mvn -pl service-consumer verify
 | `handshakeFailureBecomesBadGateway` | [`RetryableException`][RetryableException] (cause [`SSLHandshakeException`][SSLHandshakeException]) → `502` problem detail |
 | `upstreamNotFoundPassesThrough` | [`FeignException.NotFound`][FeignException] → `404` problem detail |
 | `upstreamForbiddenBecomesBadGateway` | `FeignException.Forbidden` → `502`, `service-producer responded 403` |
+| `tokenEndpointFailureBecomesBadGateway` | `OAuth2AuthorizationException` → `502`, `Could not obtain an access token for service-producer` |
+| `missingAccessTokenIsUnauthorized` | no token → `401` |
+| `tokenWithoutHelloScopeIsForbidden` | token with `SCOPE_greetings.read` only → `403` |
+
+`MtlsTokenRequestTest` ([`@SpringBootTest`][SpringBootTest]) checks the RFC 8705 token request. It
+starts a fake token endpoint, a JDK `HttpsServer` on `127.0.0.1` that requires a client certificate
+and trusts `ssl/truststore.p12`, and points `oauth.mtls-token-uri` at it:
+
+| Test | Expected |
+|---|---|
+| `tokenRequestAuthenticatesWithTheFeignBundlesCertificateAndNoSecret` | The handshake carries the SSL bundle's certificate (`O=com.org,CN=service-consumer`). The form has `grant_type`, `client_id` and `scope`, but no `client_secret` or `client_assertion`, and there is no `Authorization` header. The returned token is the one the manager hands out |
 
 No automated test drives this module's Feign client + SSL bundle against a live producer. The mTLS
 handshake is tested from the producer side: `service-producer`'s `MtlsIntegrationTest` uses the
@@ -284,7 +332,7 @@ That is a separately issued key pair, not this module's keystore. To check this 
 end, use the `curl` flow in [Running locally](#running-locally).
 
 <a id="project-layout"></a>
-## <span style="color:hsl(260,60%,65%)">10. 📁 Project layout</span>
+## <span style="color:hsl(260,60%,65%)">10. 📁 <a name="h-10-project-layout"><img src="images/icons/heading/README/10-project-layout.svg" height="36" align="middle" alt="Project layout"></a></span>
 
 ```
 service-consumer
@@ -296,31 +344,38 @@ service-consumer
     │   │   ├── client
     │   │   │   └── ProducerClient.java              @FeignClient → GET /api/v1/greetings/{name}
     │   │   ├── config
-    │   │   │   ├── ProducerClientConfig.java        @EnableFeignClients
+    │   │   │   ├── ProducerClientConfig.java        @EnableFeignClients + OAuth2AuthorizedClientManager, mTLS token client
     │   │   │   ├── ProducerClientProperties.java    clients.producer.*
-    │   │   │   └── ProducerFeignConfiguration.java  feign.Client on the SSL bundle + timeouts
+    │   │   │   ├── ProducerFeignConfiguration.java  feign.Client on the SSL bundle, timeouts, bearer-token interceptor
+    │   │   │   └── SecurityConfig.java              resource server for /api/v1/hello, KidJwtDecoder bean
     │   │   ├── controller
-    │   │   │   └── HelloController.java           GET /api/v1/hello/{name}
+    │   │   │   └── HelloController.java             GET /api/v1/hello/{name}
+    │   │   ├── dto
+    │   │   │   ├── Greeting.java                    the producer's response
+    │   │   │   └── HelloResponse.java               consumer, callerClientId, upstream
     │   │   └── exception
-    │   │       └── UpstreamExceptionHandler.java  upstream failures → problem details
+    │   │       └── UpstreamExceptionHandler.java    upstream failures → problem details
     │   └── resources
     │       ├── application.yml
     │       ├── banner.txt
     │       └── ssl/generate-certs.sh, service-consumer-keystore.p12, truststore.p12
-    └── test/java/com/org/mtls/consumer/controller/HelloControllerTest.java
+    └── test/java/com/org/mtls/consumer
+        ├── config/MtlsTokenRequestTest.java         RFC 8705 token request against a fake mTLS endpoint
+        └── controller/HelloControllerTest.java
 ```
 
 <a id="production-notes"></a>
-## <span style="color:hsl(0,80%,60%)">11. ⚠️ Production notes</span>
+## <span style="color:hsl(0,80%,60%)">11. ⚠️ <a name="h-11-production-notes"><img src="images/icons/heading/README/11-production-notes.svg" height="36" align="middle" alt="Production notes"></a></span>
 
 - The committed `.p12` files are **demo-only**; mount real stores and set `SSL_*_LOCATION=file:/…`.
 - Replace `changeit`; inject store passwords from a secret manager.
-- Inbound `:9443` is one-way TLS. Add `server.ssl.client-auth: need` if callers of the consumer must also authenticate.
+- Inbound `:9443` is one-way TLS plus a bearer token. Add `server.ssl.client-auth: need` if callers must also present certificates.
+- No client secret to protect: the consumer logs in to Keycloak with its certificate (RFC 8705), and its tokens are bound to it. A new certificate makes a cached token useless (the producer answers `401` until a new one is fetched). Both change only at restart here; with `reload-on-update` on the SSL bundle, also drop the cached token (`OAuth2AuthorizedClientService#removeAuthorizedClient`).
 - For real traffic, add circuit breaking with `spring.cloud.openfeign.circuitbreaker.enabled=true` plus a
   Spring Cloud CircuitBreaker implementation (e.g. Resilience4j). Add an explicit [`Retryer`][Retryer] only for idempotent calls.
 
 <a id="qa"></a>
-## <span style="color:hsl(190,80%,50%)">12. ❓ Q&A</span>
+## <span style="color:hsl(190,80%,50%)">12. ❓ <a name="h-12-q-a"><img src="images/icons/heading/README/12-q-a.svg" height="36" align="middle" alt="Q&amp;A"></a></span>
 
 <a id="qa-keystore-from-crt"></a>
 ### <span style="color:hsl(20,80%,58%)">12.1 How do I create a keystore and a truststore from a CA-issued `.crt` file?</span>
@@ -604,7 +659,7 @@ the handshake on the Feign `SSLContext`:
 
 - The JDK `HttpClient` keeps the connection in its pool, and Feign reuses it. A call made soon after
   the previous one needs no handshake at all; in the test run, the second call opened no connection.
-  The pool drops a connection after 30 s without use (`jdk.httpclient.keepalive.timeout`, JDK 25
+  The pool drops a connection after 30 s without use (`jdk.httpclient.keepalive.timeout`, the JDK
   default); a call 50 s after the previous one needed a new connection.
 - When a new connection is needed, the client resumes the TLS 1.3 session with the ticket it got from
   the first handshake (`Try resuming session`, then `Found resumable session. Preparing PSK message.`).
@@ -616,7 +671,7 @@ the handshake on the Feign `SSLContext`:
 
 The log messages quoted here come from a traced run with
 `-Djavax.net.debug=ssl:handshake:keymanager:trustmanager` on the consumer. The class names come from
-the Spring Boot 4.1.1 and Tomcat 11.0.24 sources. How to produce such a trace:
+the Spring Boot 4.1.2 and Tomcat 11.0.27 sources. How to produce such a trace:
 [root README — TLS handshake trace](../README.md#tls-handshake-trace). Every handshake message in
 detail: [root README — the mTLS handshake step by step](../README.md#the-mtls-handshake).
 
@@ -698,8 +753,9 @@ things, and neither comes from a keystore:
    holds only public CA certificates. The JDK ships one: `$JAVA_HOME/lib/security/cacerts`, a
    password-less PKCS#12 file with 111 public CAs in JDK 27 and no private keys.
 2. **Session keys, to encrypt the traffic.** These are not stored anywhere. Every handshake runs an
-   ephemeral key exchange (X25519, a form of ECDHE). Each side creates a throwaway key pair in memory,
-   they swap the public halves in `ClientHello` and `ServerHello`, and both derive the same secret.
+   ephemeral key exchange (X25519, a form of ECDHE; on JDK 27 the hybrid `X25519MLKEM768`, X25519
+   plus post-quantum ML-KEM-768). Each side creates a throwaway key pair in memory, they swap the
+   public halves in `ClientHello` and `ServerHello`, and both derive the same secret.
    So the client takes part in the encryption without owning any long-term key. A keystore's private
    key only ever *signs* the handshake; it never encrypts the traffic.
 
@@ -847,7 +903,9 @@ spring:
 
 [`SslBundle`][SslBundle]`.createSslContext()` builds the key managers from the keystore and the trust
 managers from the truststore, then calls `SSLContext.init(keyManagers, trustManagers, null)`: the mTLS
-version of the code above. `ProducerFeignConfiguration` hands the bundle to the JDK `HttpClient` through `HttpClientSettings.ofSslBundle(...)`. Step by step: [12.4](#qa-stores-at-startup) and [12.5](#qa-stores-per-request).
+version of the code above. `ProducerFeignConfiguration` hands the bundle to the JDK `HttpClient`
+through `HttpClientSettings.ofSslBundle(...)`. Step by step: [12.4](#qa-stores-at-startup) and
+[12.5](#qa-stores-per-request).
 
 <a id="qa-shared-truststore"></a>
 ### <span style="color:hsl(120,60%,45%)">12.8 Do two services calling each other over mTLS need to swap truststores, or can they share one?</span>
@@ -864,7 +922,7 @@ services, so both truststores end up with identical contents.
 This repo already works that way:
 
 - Both `truststore.p12` files hold exactly one entry, `mtls-demo-ca` (`CN=mTLS Demo Root CA`), with
-  the same SHA-256 fingerprint (`FB:4D:48:…:9D:AD`). The files differ byte for byte only because
+  the same SHA-256 fingerprint (`86:1A:4B:…:B3:82`). The files differ byte for byte only because
   PKCS#12 uses random salts.
 - A run on JDK 27 with the files swapped still returned `200` with `callerCn: service-consumer`. The
   producer loaded the consumer's truststore, and the consumer loaded the producer's.
@@ -996,50 +1054,51 @@ secrecy). It would, however, let the thief impersonate the service until the cer
 or expires. The old TLS 1.2 `TLS_RSA_*` cipher suites used the certificate's key to *decrypt* the
 session secret instead, and TLS 1.3 dropped them for that reason.
 
-More on the private key itself: [the producer README's 13.6](../service-producer/README.md#qa-private-key). Signature algorithms in general:
-[root README — digital signatures](../README.md#digital-signatures).
+More on the private key itself: [the producer README's 13.6](../service-producer/README.md#qa-private-key).
+Signature algorithms in general: [root README — digital signatures](../README.md#digital-signatures).
 
 <!-- Library classes mentioned above, linked to their source at the versions this project builds with. -->
 
-[AliasKeyManagerFactory]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/AliasKeyManagerFactory.java
+[AliasKeyManagerFactory]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/AliasKeyManagerFactory.java
 [Client]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/Client.java
-[Configuration]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-context/src/main/java/org/springframework/context/annotation/Configuration.java
-[ConfigurationProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/context/properties/ConfigurationProperties.java
-[DefaultSslBundleRegistry]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslBundleRegistry.java
-[DefaultSslManagerBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslManagerBundle.java
-[DefaultValue]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/context/properties/bind/DefaultValue.java
-[DispatcherServlet]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-webmvc/src/main/java/org/springframework/web/servlet/DispatcherServlet.java
-[EnableFeignClients]: https://github.com/spring-cloud/spring-cloud-openfeign/blob/v5.0.3/spring-cloud-openfeign-core/src/main/java/org/springframework/cloud/openfeign/EnableFeignClients.java
-[FeignClient]: https://github.com/spring-cloud/spring-cloud-openfeign/blob/v5.0.3/spring-cloud-openfeign-core/src/main/java/org/springframework/cloud/openfeign/FeignClient.java
+[Configuration]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-context/src/main/java/org/springframework/context/annotation/Configuration.java
+[ConfigurationProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/context/properties/ConfigurationProperties.java
+[DefaultSslBundleRegistry]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslBundleRegistry.java
+[DefaultSslManagerBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslManagerBundle.java
+[DefaultValue]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/context/properties/bind/DefaultValue.java
+[DispatcherServlet]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-webmvc/src/main/java/org/springframework/web/servlet/DispatcherServlet.java
+[EnableFeignClients]: https://github.com/spring-cloud/spring-cloud-openfeign/blob/v5.0.4/spring-cloud-openfeign-core/src/main/java/org/springframework/cloud/openfeign/EnableFeignClients.java
+[FeignClient]: https://github.com/spring-cloud/spring-cloud-openfeign/blob/v5.0.4/spring-cloud-openfeign-core/src/main/java/org/springframework/cloud/openfeign/FeignClient.java
 [FeignException]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/FeignException.java
 [Http2Client]: https://github.com/OpenFeign/feign/blob/13.6.1/java11/src/main/java/feign/http2client/Http2Client.java
 [HttpClient]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.net.http/share/classes/java/net/http/HttpClient.java
-[HttpClientSettings]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/HttpClientSettings.java
-[HttpExchange]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/service/annotation/HttpExchange.java
+[HttpClientSettings]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/HttpClientSettings.java
+[HttpExchange]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/service/annotation/HttpExchange.java
 [IOException]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/java/io/IOException.java
-[JdkHttpClientBuilder]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/JdkHttpClientBuilder.java
-[JksSslStoreBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/jks/JksSslStoreBundle.java
+[JdkHttpClientBuilder]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/JdkHttpClientBuilder.java
+[JksSslStoreBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/jks/JksSslStoreBundle.java
 [KeyManagerFactory]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/KeyManagerFactory.java
 [KeyStore]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/java/security/KeyStore.java
-[MockitoBean]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-test/src/main/java/org/springframework/test/context/bean/override/mockito/MockitoBean.java
-[PropertiesSslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot-autoconfigure/src/main/java/org/springframework/boot/autoconfigure/ssl/PropertiesSslBundle.java
+[MockitoBean]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-test/src/main/java/org/springframework/test/context/bean/override/mockito/MockitoBean.java
+[PropertiesSslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot-autoconfigure/src/main/java/org/springframework/boot/autoconfigure/ssl/PropertiesSslBundle.java
 [Request]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/Request.java
-[RequiredArgsConstructor]: https://github.com/projectlombok/lombok/blob/v1.18.46/src/core/lombok/RequiredArgsConstructor.java
-[RestClient]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/client/RestClient.java
-[RestControllerAdvice]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/bind/annotation/RestControllerAdvice.java
+[RequiredArgsConstructor]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/RequiredArgsConstructor.java
+[RestClient]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/client/RestClient.java
+[RestControllerAdvice]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/bind/annotation/RestControllerAdvice.java
 [RetryableException]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/RetryableException.java
 [Retryer]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/Retryer.java
-[SingletonSupplier]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-core/src/main/java/org/springframework/util/function/SingletonSupplier.java
-[Slf4j]: https://github.com/projectlombok/lombok/blob/v1.18.46/src/core/lombok/extern/slf4j/Slf4j.java
-[SslAutoConfiguration]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot-autoconfigure/src/main/java/org/springframework/boot/autoconfigure/ssl/SslAutoConfiguration.java
-[SslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundle.java
-[SslBundles]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundles.java
-[SslConnectorCustomizer]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/SslConnectorCustomizer.java
+[SingletonSupplier]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-core/src/main/java/org/springframework/util/function/SingletonSupplier.java
+[Slf4j]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/extern/slf4j/Slf4j.java
+[SpringBootTest]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot-test/src/main/java/org/springframework/boot/test/context/SpringBootTest.java
+[SslAutoConfiguration]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot-autoconfigure/src/main/java/org/springframework/boot/autoconfigure/ssl/SslAutoConfiguration.java
+[SslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundle.java
+[SslBundles]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundles.java
+[SslConnectorCustomizer]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/SslConnectorCustomizer.java
 [SSLContext]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLContext.java
 [SSLEngine]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLEngine.java
 [SSLHandshakeException]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLHandshakeException.java
 [SSLParameters]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLParameters.java
-[SslPropertiesBundleRegistrar]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot-autoconfigure/src/main/java/org/springframework/boot/autoconfigure/ssl/SslPropertiesBundleRegistrar.java
-[TomcatWebServerFactory]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/TomcatWebServerFactory.java
+[SslPropertiesBundleRegistrar]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot-autoconfigure/src/main/java/org/springframework/boot/autoconfigure/ssl/SslPropertiesBundleRegistrar.java
+[TomcatWebServerFactory]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/TomcatWebServerFactory.java
 [TrustManagerFactory]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/TrustManagerFactory.java
-[WebMvcTest]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-webmvc-test/src/main/java/org/springframework/boot/webmvc/test/autoconfigure/WebMvcTest.java
+[WebMvcTest]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-webmvc-test/src/main/java/org/springframework/boot/webmvc/test/autoconfigure/WebMvcTest.java

@@ -1,6 +1,7 @@
-# <span style="color:hsl(3,80%,58%)">service-producer — mTLS REST Provider</span>
+# <span style="color:hsl(3,80%,58%)">service-producer — mTLS + OAuth 2.0 REST Provider</span>
 
-## <span style="color:hsl(141,80%,58%)">Table of contents</span>
+<a id="table-of-contents"></a>
+## <span style="color:hsl(141,80%,58%)"><a name="h-00-table-of-contents"><img src="images/icons/heading/README/00-table-of-contents.svg" height="36" align="middle" alt="Table of contents"></a></span>
 
 1. 🧰 [Stack](#stack)
 2. 🎯 [What this service does](#what-this-service-does)
@@ -33,7 +34,7 @@
     - 13.9 [What is signing during the TLS handshake, and why does it need a private key?](#qa-handshake-signing)
 
 <a id="stack"></a>
-## <span style="color:hsl(278,80%,58%)">1. 🧰 Stack</span>
+## <span style="color:hsl(278,80%,58%)">1. 🧰 <a name="h-01-stack"><img src="images/icons/heading/README/01-stack.svg" height="36" align="middle" alt="Stack"></a></span>
 
 | Component         | Version / Detail                                                        |
 |-------------------|-------------------------------------------------------------------------|
@@ -41,16 +42,17 @@
 | Spring Boot       | 4.1.2 (via `learning-mtls` → `super-pom`)                               |
 | Web               | Spring MVC on embedded Tomcat, HTTPS only (port `8443`)                 |
 | TLS               | Spring Boot SSL bundles, PKCS12, TLS 1.3 / 1.2                          |
-| Persistence       | Spring Data JDBC + PostgreSQL 19 (beta3), HikariCP                      |
+| Persistence       | Spring Data JDBC + PostgreSQL 19, HikariCP                              |
 | Migrations        | Flyway 12 (`spring-boot-starter-flyway` + `flyway-database-postgresql`) |
 | Secret encryption | Jasypt Spring Boot 4.0.4 (`PBEWITHHMACSHA512ANDAES_256`)                |
+| OAuth 2.0         | Spring Security 7.1 resource server; tokens from Keycloak 26.8, validated by `kid` with Auth0 java-jwt + jwks-rsa ([`oauth-jwt`](../oauth-jwt/README.md)) |
 | Boilerplate       | Lombok + Java records                                                   |
 | Dev loop          | Spring Boot DevTools (auto-restart)                                     |
 | Tests             | JUnit Jupiter 6, Testcontainers 2 (PostgreSQL), RestClient              |
 | Build             | Maven 3.9+                                                              |
 
 <a id="what-this-service-does"></a>
-## <span style="color:hsl(56,80%,50%)">2. 🎯 What this service does</span>
+## <span style="color:hsl(56,80%,50%)">2. 🎯 <a name="h-02-what-this-service-does"><img src="images/icons/heading/README/02-what-this-service-does.svg" height="36" align="middle" alt="What this service does"></a></span>
 
 `service-producer` is the **server side** of the mTLS pair. It exposes one REST endpoint that
 returns a localised greeting read from PostgreSQL. It accepts a connection **only** when the
@@ -59,11 +61,18 @@ caller presents a client certificate that
 1. chains to the demo root CA in its truststore (checked by Tomcat during the TLS handshake), and
 2. carries an allow-listed Common Name — `service-consumer` (checked by a servlet filter).
 
+Each greeting request must also carry a Keycloak access token for `service-producer` (`aud`) with
+scope `greetings.read`, checked by Spring Security ([4.2](#layers-of-checks)). The token must be
+**bound to the client certificate** of the same connection (RFC 8705): its `cnf.x5t#S256` claim is
+that certificate's SHA-256 thumbprint, so a copied token fails with any other certificate
+([root README, 20.10](../README.md#oauth2-rfc8705)).
+
 ```mermaid
 sequenceDiagram
     participant C as service-consumer
     participant T as Tomcat (TLS)
     participant F as ClientCertificateFilter
+    participant S as Spring Security
     participant G as GreetingController
     participant DB as PostgreSQL
 
@@ -73,21 +82,24 @@ sequenceDiagram
     Note over T: chain → truststore?<br/>no → handshake aborted
     T->>F: HTTP request + X509Certificate[]
     Note over F: CN ∈ allowed-client-cns?<br/>no → 403
-    F->>G: GET /api/v1/greetings/{name}?lang=fr
+    F->>S: request + Authorization: Bearer token
+    Note over S: signature by kid, iss, aud, exp?<br/>cnf.x5t#35;S256 = thumbprint of the client cert?<br/>no → 401 · scope greetings.read? no → 403
+    S->>G: GET /api/v1/greetings/{name}?lang=fr
     G->>DB: SELECT … FROM greeting_template WHERE language_code = 'fr'
     DB-->>G: 'Bonjour, %s !'
-    G-->>C: 200 {message, language, servedBy, callerCn, timestamp}
+    G-->>C: 200 {message, language, servedBy, callerCn, callerClientId, timestamp}
 ```
 
 <a id="features-used"></a>
-## <span style="color:hsl(193,80%,58%)">3. ✨ Features used</span>
+## <span style="color:hsl(193,80%,58%)">3. ✨ <a name="h-03-features-used"><img src="images/icons/heading/README/03-features-used.svg" height="36" align="middle" alt="Features used"></a></span>
 
 | Feature | Where | Why |
 |---|---|---|
 | **Spring Boot SSL bundle** (`spring.ssl.bundle.jks.service-producer`) | `application.yml` | One named bundle holds keystore + truststore + protocol options; the server references it via `server.ssl.bundle`. |
 | **`server.ssl.client-auth: need`** | `application.yml` | Makes Tomcat *require* a client cert; untrusted or missing certs fail in the handshake — no HTTP request is ever produced. |
-| **CN allow-list filter** | `filter/ClientCertificateFilter` | Transport trust ≠ authorization. Any cert from the CA passes TLS; only listed CNs reach the controller (others get `403`). |
-| **[`@ConfigurationProperties`][ConfigurationProperties] record** | `config/MtlsProperties` | Immutable, type-safe binding of `mtls.allowed-client-cns`. |
+| **CN allow-list filter** | `filter/ClientCertificateFilter` | Transport trust ≠ authorization. Any cert from the CA passes TLS; only listed CNs reach the controller (others get `403`). Ordered before Spring Security. |
+| **OAuth 2.0 resource server** | `config/SecurityConfig` | Every greeting call also needs a Keycloak access token: `aud` = `service-producer`, scope `greetings.read`. `KidJwtDecoder` (module `oauth-jwt`) picks the verification key by the token's `kid`; `CertificateBoundTokenValidator` accepts only tokens bound to the caller's certificate (RFC 8705), and the RFC 9728 metadata at `/.well-known/oauth-protected-resource` says so. Stateless, no CSRF (bearer tokens, no cookies). |
+| **[`@ConfigurationProperties`][ConfigurationProperties] record** | `config/MtlsProperties` | Immutable, type-safe binding of `mtls.allowed-client-cns` and `mtls.require-certificate-bound-tokens`. |
 | **Spring Data JDBC with a record entity** | `entites/GreetingTemplate`, `repository/GreetingTemplateRepository` | Zero-boilerplate read model; no JPA/Hibernate needed for a lookup table. |
 | **Flyway migrations** | `src/main/resources/db/migration` | Schema (`V1`) and seed data (`V2`) are versioned and applied on startup. |
 | **Jasypt `ENC(...)`** | `spring.datasource.password` | DB password is stored encrypted in YAML; decrypted in memory at startup with a master key supplied via env. |
@@ -99,7 +111,7 @@ sequenceDiagram
 | **Custom banner** | `src/main/resources/banner.txt` | Shows service name, Boot/Java versions, port and client-auth mode at startup. |
 
 <a id="how-mutual-tls-is-enforced"></a>
-## <span style="color:hsl(331,80%,58%)">4. 🔐 How mutual TLS is enforced</span>
+## <span style="color:hsl(331,80%,58%)">4. 🔐 <a name="h-04-how-mutual-tls-is-enforced"><img src="images/icons/heading/README/04-how-mutual-tls-is-enforced.svg" height="36" align="middle" alt="How mutual TLS is enforced"></a></span>
 
 ### <span style="color:hsl(20,80%,58%)">4.1 Key material</span>
 
@@ -133,12 +145,16 @@ identities (test), and rebuilds `truststore.p12`. The script is excluded from th
 What a keystore, truststore, certificate and PKCS#12 are — and how the handshake uses them —
 is explained in [root README — PKI, keystores, TLS handshake](../README.md#pki).
 
-### <span style="color:hsl(80,80%,50%)">4.2 Two layers of checks</span>
+<a id="layers-of-checks"></a>
+### <span style="color:hsl(80,80%,50%)">4.2 Three layers of checks</span>
 
 | Layer | Component | Rejects | Result for caller |
 |---|---|---|---|
 | L4 / TLS | Tomcat + `client-auth: need` | no client cert, self-signed cert, cert from another CA, expired cert | handshake failure (`curl` exit 56, Java [`SSLHandshakeException`][SSLHandshakeException]) |
 | L7 / HTTP | `ClientCertificateFilter` | CA-signed cert whose CN is not in `mtls.allowed-client-cns` | `403 Forbidden` |
+| L7 / OAuth 2.0 | Spring Security + `KidJwtDecoder` | no token; bad signature or unknown `kid`; wrong `iss`/`aud`; expired | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
+| L7 / OAuth 2.0 | `CertificateBoundTokenValidator`, run by `KidJwtDecoder` | token without `cnf.x5t#S256`, or bound to another certificate (RFC 8705) | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
+| L7 / OAuth 2.0 | `SecurityConfig` | valid token without scope `greetings.read` | `403` (`insufficient_scope`) |
 
 Tomcat's check is standard X.509 path validation (JSSE) against `truststore.p12`. It walks the
 presented cert's issuer chain and confirms it ends at the demo root CA entry. It then checks that
@@ -152,11 +168,13 @@ The filter reads the verified chain from the standard servlet attribute
 `jakarta.servlet.request.X509Certificate`, extracts the CN via [`LdapName`][LdapName], and stores it as
 request attribute `mtls.client.cn` so the controller can echo `callerCn`.
 `/actuator/health` is exempt from the CN check (the TLS layer still applies); `/actuator/info` is not.
+Neither needs a token. The filter runs before Spring Security, so an unknown CN gets `403` even with a
+valid token. The full token flow is in the [root README, section 20](../README.md#oauth2).
 
 <a id="database"></a>
-## <span style="color:hsl(165,80%,45%)">5. 🗄️ Database — PostgreSQL + Flyway</span>
+## <span style="color:hsl(165,80%,45%)">5. 🗄️ <a name="h-05-database-postgresql-flyway"><img src="images/icons/heading/README/05-database-postgresql-flyway.svg" height="36" align="middle" alt="Database — PostgreSQL + Flyway"></a></span>
 
-PostgreSQL runs from the root [`docker-compose.yml`](../docker-compose.yml) (`postgres:19beta3`, host port **5434**).
+PostgreSQL runs from the root [`docker-compose.yml`](../docker-compose.yml) (`postgres:19`, host port **5434**).
 The container starts with an empty database; **Flyway owns the schema**.
 
 | Migration | Purpose |
@@ -174,7 +192,7 @@ docker exec mtls-postgres psql -U mtls -d mtls_db \
 To keep it reproducible, ship the row as a new migration instead (e.g. `V3__add_italian.sql`).
 
 <a id="encrypted-db-password"></a>
-## <span style="color:hsl(240,80%,65%)">6. 🔑 Encrypted DB password — Jasypt `ENC(...)`</span>
+## <span style="color:hsl(240,80%,65%)">6. 🔑 <a name="h-06-encrypted-db-password-jasypt-enc"><img src="images/icons/heading/README/06-encrypted-db-password-jasypt-enc.svg" height="36" align="middle" alt="Encrypted DB password — Jasypt ENC(...)"></a></span>
 
 <a id="jasypt-configuration"></a>
 ### <span style="color:hsl(20,80%,58%)">6.1 Configuration</span>
@@ -365,14 +383,15 @@ The real cause is only logged at debug level. To see it, start with
 encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibleException`.
 
 <a id="api"></a>
-## <span style="color:hsl(300,70%,60%)">7. 🌐 API</span>
+## <span style="color:hsl(300,70%,60%)">7. 🌐 <a name="h-07-api"><img src="images/icons/heading/README/07-api.svg" height="36" align="middle" alt="API"></a></span>
 
-### `GET /api/v1/greetings/{name}?lang={code}`
+### <span style="color:hsl(20,80%,58%)">`GET /api/v1/greetings/{name}?lang={code}`</span>
 
 | Param | In | Default | Description |
 |---|---|---|---|
 | `name` | path | — | Name to greet |
 | `lang` | query | `en` | `language_code` in `greeting_template` |
+| `Authorization` | header | — | `Bearer <access token>` from Keycloak with scope `greetings.read`, bound to this connection's client certificate (RFC 8705) |
 
 **200**
 
@@ -382,22 +401,27 @@ encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibl
   "language": "fr",
   "servedBy": "service-producer",
   "callerCn": "service-consumer",
+  "callerClientId": "service-consumer",
   "timestamp": "2026-09-23T18:41:56.691413916Z"
 }
 ```
 
 | Status | When |
 |---|---|
-| `200` | Allowed client, language exists |
-| `403` | Trusted cert, CN not allow-listed. The body is Spring Boot's default error JSON (`application/json`), not a problem detail, because the filter rejects the request before Spring MVC |
+| `200` | Allowed client, valid token, language exists. `callerCn` comes from the certificate, `callerClientId` from the token's `azp` |
+| `401` | No token, a token that fails validation, or one not bound to this connection's client certificate (`WWW-Authenticate` says why) |
+| `403` | Trusted cert, CN not allow-listed. The body is Spring Boot's default error JSON (`application/json`), not a problem detail, because the filter rejects the request before Spring MVC. Also: valid token without scope `greetings.read` |
 | `404` | Unknown `lang` (`application/problem+json`, `detail`: `No greeting template for language 'xx'`) |
 | *(handshake failure)* | No / untrusted client certificate: TLS alert, no HTTP response |
 
 Actuator (a client cert is always required): `GET /actuator/health` accepts any CA-signed cert
 because it's exempt from the CN check. `GET /actuator/info` needs an allow-listed CN.
+`GET /.well-known/oauth-protected-resource` (RFC 9728) needs an allow-listed CN but no token. It
+names the Keycloak realm as authorization server, scope `greetings.read`, and
+`tls_client_certificate_bound_access_tokens: true`.
 
 <a id="configuration-reference"></a>
-## <span style="color:hsl(30,80%,55%)">8. ⚙️ Configuration reference</span>
+## <span style="color:hsl(30,80%,55%)">8. ⚙️ <a name="h-08-configuration-reference"><img src="images/icons/heading/README/08-configuration-reference.svg" height="36" align="middle" alt="Configuration reference"></a></span>
 
 | Env var | Default | Purpose |
 |---|---|---|
@@ -408,19 +432,25 @@ because it's exempt from the CN check. `GET /actuator/info` needs an allow-liste
 | `SSL_KEYSTORE_LOCATION` | `classpath:ssl/service-producer-keystore.p12` | Override to `file:/path` for mounted secrets |
 | `SSL_TRUSTSTORE_LOCATION` | `classpath:ssl/truststore.p12` | Same |
 | `KEYSTORE_PASSWORD` / `TRUSTSTORE_PASSWORD` | `changeit` | Store passwords |
+| `OAUTH_ISSUER_URI` | `http://localhost:8180/realms/mtls-demo` | Token issuer: `iss` must match; discovery + JWKS are read from here |
+| `MTLS_REQUIRE_CERTIFICATE_BOUND_TOKENS` | `true` | `false` also accepts tokens without `cnf`; bound tokens are still checked against the certificate |
 
 | Property | Value |
 |---|---|
 | `server.port` | `8443` |
+| `spring.security.oauth2.resourceserver.jwt.issuer-uri` | `${OAUTH_ISSUER_URI:…}` |
+| `spring.security.oauth2.resourceserver.jwt.audiences` | `service-producer` |
 | `server.ssl.client-auth` | `need` |
 | `mtls.allowed-client-cns` | `[service-consumer]` |
+| `mtls.require-certificate-bound-tokens` | `${MTLS_REQUIRE_CERTIFICATE_BOUND_TOKENS:true}` |
 
 <a id="running-locally"></a>
-## <span style="color:hsl(200,80%,55%)">9. 🚀 Running locally</span>
+## <span style="color:hsl(200,80%,55%)">9. 🚀 <a name="h-09-running-locally"><img src="images/icons/heading/README/09-running-locally.svg" height="36" align="middle" alt="Running locally"></a></span>
 
 ```bash
 # from the repo root
-docker compose up -d --wait                      # PostgreSQL 19 on :5434
+docker compose up -d --wait                      # PostgreSQL 19 on :5434, Keycloak on :8180 and :8543 (mTLS)
+mvn install -DskipTests                          # first, and after oauth-jwt changes: the run below reads oauth-jwt from ~/.m2
 
 cd service-producer
 export JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key
@@ -434,11 +464,23 @@ create them first ([root README → Quick start](../README.md#quick-start), step
 
 ```bash
 cd certs/out                                     # at the repo root
+# service-consumer's token, fetched with the same certificate on Keycloak's mTLS port, so bound to it (RFC 8705)
+TOKEN=$(curl -s --cacert ca.crt --cert service-consumer.crt --key service-consumer.key \
+  -d grant_type=client_credentials -d client_id=service-consumer -d scope=greetings.read \
+  https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
 # allowed
 curl --cacert ca.crt --cert service-consumer.crt --key service-consumer.key \
-     "https://localhost:8443/api/v1/greetings/himansu?lang=fr"
-# 403 — trusted CA, wrong CN
-curl --cacert ca.crt --cert service-unknown.crt --key service-unknown.key \
+     -H "Authorization: Bearer $TOKEN" "https://localhost:8443/api/v1/greetings/himansu?lang=fr"
+# 401 — right certificate, no token
+curl --cacert ca.crt --cert service-consumer.crt --key service-consumer.key \
+     -o /dev/null -w '%{http_code}\n' https://localhost:8443/api/v1/greetings/x
+# 401 — right certificate, token without cnf (insomnia-client logs in with a secret, so its token isn't bound)
+UNBOUND=$(curl -s -u insomnia-client:insomnia-client-secret -d grant_type=client_credentials -d scope=greetings.read \
+  http://localhost:8180/realms/mtls-demo/protocol/openid-connect/token | jq -r .access_token)
+curl --cacert ca.crt --cert service-consumer.crt --key service-consumer.key -H "Authorization: Bearer $UNBOUND" \
+     -o /dev/null -w '%{http_code}\n' https://localhost:8443/api/v1/greetings/x
+# 403 — trusted CA, wrong CN (the token doesn't help)
+curl --cacert ca.crt --cert service-unknown.crt --key service-unknown.key -H "Authorization: Bearer $TOKEN" \
      -o /dev/null -w '%{http_code}\n' https://localhost:8443/api/v1/greetings/x
 # handshake failure — no client cert
 curl --cacert ca.crt https://localhost:8443/api/v1/greetings/x
@@ -446,27 +488,39 @@ curl --cacert ca.crt https://localhost:8443/api/v1/greetings/x
 ```
 
 <a id="testing"></a>
-## <span style="color:hsl(120,60%,45%)">10. 🧪 Testing</span>
+## <span style="color:hsl(120,60%,45%)">10. 🧪 <a name="h-10-testing"><img src="images/icons/heading/README/10-testing.svg" height="36" align="middle" alt="Testing"></a></span>
 
 ```bash
-mvn -pl service-producer verify      # needs a Docker daemon (Testcontainers)
+mvn -pl service-producer -am verify  # needs a Docker daemon (Testcontainers); -am builds oauth-jwt too
 ```
 
 `MtlsIntegrationTest` starts the app on a random HTTPS port against a Testcontainers
-`postgres:19beta3` (Flyway applies V1/V2). It sets `jasypt.encryptor.password` itself, so no env var
-is needed. Client identities come from `src/test/resources/ssl`, and the main `truststore.p12`
-doubles as the clients' truststore. Because the class name ends in `Test`, Surefire runs it in the
-`test` phase, so `mvn test` needs Docker as well. It asserts:
+`postgres:19` (Flyway applies V1/V2). It sets `jasypt.encryptor.password` itself, so no env var
+is needed. Keycloak isn't needed either: `FakeIssuer` (test-jar of [`oauth-jwt`](../oauth-jwt/README.md))
+serves a discovery document and a JWKS on a random port, the test points `issuer-uri` at it, and
+signs the tokens, bound to the test client's certificate (`FakeIssuer#boundToken`, thumbprint taken
+from the test keystore). So the real `KidJwtDecoder` fetches keys by `kid` over HTTP. Client identities
+come from `src/test/resources/ssl`, and the main `truststore.p12` doubles as the clients'
+truststore. Because the class name ends in `Test`, Surefire runs it in the `test` phase, so
+`mvn test` needs Docker as well. It asserts:
 
-| Test | Client identity | Expected |
-|---|---|---|
-| `allowListedClientReceivesGreetingFromDatabase` | `service-consumer` | `200`, `"Bonjour, mtls !"` from DB |
-| `unknownLanguageIsNotFound` | `service-consumer` | `404` |
-| `trustedButNotAllowListedClientIsForbidden` | `service-unknown` | `403` |
-| `handshakeFailsWithoutClientCertificate` | none | [`ResourceAccessException`][ResourceAccessException] (TLS) |
+| Test | Client identity | Token | Expected |
+|---|---|---|---|
+| `allowListedClientReceivesGreetingFromDatabase` | `service-consumer` | bound, `greetings.read` | `200`, `"Bonjour, mtls !"` from DB, `callerClientId` |
+| `unknownLanguageIsNotFound` | `service-consumer` | bound | `404` |
+| `trustedButNotAllowListedClientIsForbidden` | `service-unknown` | bound to `service-consumer` | `403` |
+| `missingAccessTokenIsUnauthorized` | `service-consumer` | none | `401` |
+| `tokenWithoutGreetingsScopeIsForbidden` | `service-consumer` | bound, scope `profile` | `403` |
+| `tokenForAnotherAudienceIsUnauthorized` | `service-consumer` | `aud` = `service-consumer` | `401` |
+| `tokenWithUnknownKidIsUnauthorized` | `service-consumer` | `kid` not in the JWKS | `401` |
+| `unboundBearerTokenIsUnauthorized` | `service-consumer` | valid, but no `cnf` | `401`, `not certificate-bound`, `resource_metadata` in `WWW-Authenticate` |
+| `tokenBoundToAnotherCertificateIsUnauthorized` | `service-consumer` | bound to `service-unknown`'s certificate | `401`, `does not match the cnf claim` |
+| `protectedResourceMetadataAdvertisesCertificateBoundTokens` | `service-consumer` | none | RFC 9728 document: `resource`, `authorization_servers`, `scopes_supported`, `bearer_methods_supported`, `tls_client_certificate_bound_access_tokens: true` |
+| `healthNeedsNeitherTokenNorAllowListedCn` | `service-unknown` | none | `200` |
+| `handshakeFailsWithoutClientCertificate` | none | — | [`ResourceAccessException`][ResourceAccessException] (TLS) |
 
 <a id="project-layout"></a>
-## <span style="color:hsl(260,60%,65%)">11. 📁 Project layout</span>
+## <span style="color:hsl(260,60%,65%)">11. 📁 <a name="h-11-project-layout"><img src="images/icons/heading/README/11-project-layout.svg" height="36" align="middle" alt="Project layout"></a></span>
 
 ```
 service-producer
@@ -476,9 +530,12 @@ service-producer
     │   ├── java/com/org/mtls/producer
     │   │   ├── ProducerApplication.java
     │   │   ├── config
-    │   │   │   └── MtlsProperties.java           mtls.allowed-client-cns
+    │   │   │   ├── MtlsProperties.java           mtls.allowed-client-cns, mtls.require-certificate-bound-tokens
+    │   │   │   └── SecurityConfig.java           OAuth 2.0 resource server: KidJwtDecoder + RFC 8705 binding, RFC 9728 metadata
     │   │   ├── controller
     │   │   │   └── GreetingController.java       GET /api/v1/greetings/{name}
+    │   │   ├── dto
+    │   │   │   └── Greeting.java                 response record (callerCn, callerClientId)
     │   │   ├── entites
     │   │   │   └── GreetingTemplate.java         record entity
     │   │   ├── filter
@@ -498,7 +555,7 @@ service-producer
 ```
 
 <a id="production-notes"></a>
-## <span style="color:hsl(0,80%,60%)">12. ⚠️ Production notes</span>
+## <span style="color:hsl(0,80%,60%)">12. ⚠️ <a name="h-12-production-notes"><img src="images/icons/heading/README/12-production-notes.svg" height="36" align="middle" alt="Production notes"></a></span>
 
 - The `.p12` stores in `src/*/resources/ssl` are **demo material** committed so the project runs
   out of the box. Real deployments mount stores from a secret manager and set
@@ -507,9 +564,12 @@ service-producer
 - Consider short-lived certs (cert-manager, Vault PKI, SPIFFE/SPIRE) and enabling
   `spring.ssl.bundle.jks.*.reload-on-update` with file-based stores for hot rotation.
 - For richer authorization map the CN to roles with Spring Security's `x509()` support.
+- Tokens are bound to the client certificate (RFC 8705, `cnf.x5t#S256`), so the service must see
+  the client certificate itself. Behind a TLS-terminating gateway or mesh, have the proxy forward
+  the verified certificate, and accept it only from the proxy. Fetch the JWKS over HTTPS.
 
 <a id="qa"></a>
-## <span style="color:hsl(190,80%,50%)">13. ❓ Q&A</span>
+## <span style="color:hsl(190,80%,50%)">13. ❓ <a name="h-13-q-a"><img src="images/icons/heading/README/13-q-a.svg" height="36" align="middle" alt="Q&amp;A"></a></span>
 
 <a id="qa-keystore-from-crt"></a>
 ### <span style="color:hsl(20,80%,58%)">13.1 How do I create a keystore and a truststore from a CA-issued `.crt` file?</span>
@@ -727,8 +787,9 @@ things, and neither comes from a keystore:
    holds only public CA certificates. The JDK ships one: `$JAVA_HOME/lib/security/cacerts`, a
    password-less PKCS#12 file with 111 public CAs in JDK 27 and no private keys.
 2. **Session keys, to encrypt the traffic.** These are not stored anywhere. Every handshake runs an
-   ephemeral key exchange (X25519, a form of ECDHE). Each side creates a throwaway key pair in memory,
-   they swap the public halves in `ClientHello` and `ServerHello`, and both derive the same secret.
+   ephemeral key exchange (X25519, a form of ECDHE; on JDK 27 the hybrid `X25519MLKEM768`, X25519
+   plus post-quantum ML-KEM-768). Each side creates a throwaway key pair in memory, they swap the
+   public halves in `ClientHello` and `ServerHello`, and both derive the same secret.
    So the client takes part in the encryption without owning any long-term key. A keystore's private
    key only ever *signs* the handshake; it never encrypts the traffic.
 
@@ -876,7 +937,10 @@ spring:
 
 [`SslBundle`][SslBundle]`.createSslContext()` builds the key managers from the keystore and the trust
 managers from the truststore, then calls `SSLContext.init(keyManagers, trustManagers, null)`: the mTLS
-version of the code above. The consumer's `ProducerFeignConfiguration` hands that bundle to the JDK `HttpClient` through `HttpClientSettings.ofSslBundle(...)`. Step by step: the consumer README's [12.4](../service-consumer/README.md#qa-stores-at-startup) and [12.5](../service-consumer/README.md#qa-stores-per-request).
+version of the code above. The consumer's `ProducerFeignConfiguration` hands that bundle to the JDK
+`HttpClient` through `HttpClientSettings.ofSslBundle(...)`. Step by step: the consumer README's
+[12.4](../service-consumer/README.md#qa-stores-at-startup) and
+[12.5](../service-consumer/README.md#qa-stores-per-request).
 
 <a id="qa-shared-truststore"></a>
 ### <span style="color:hsl(120,60%,45%)">13.5 Do two services calling each other over mTLS need to swap truststores, or can they share one?</span>
@@ -893,7 +957,7 @@ services, so both truststores end up with identical contents.
 This repo already works that way:
 
 - Both `truststore.p12` files hold exactly one entry, `mtls-demo-ca` (`CN=mTLS Demo Root CA`), with
-  the same SHA-256 fingerprint (`FB:4D:48:…:9D:AD`). The files differ byte for byte only because
+  the same SHA-256 fingerprint (`86:1A:4B:…:B3:82`). The files differ byte for byte only because
   PKCS#12 uses random salts.
 - A run on JDK 27 with the files swapped still returned `200` with `callerCn: service-consumer`. The
   producer loaded the consumer's truststore, and the consumer loaded the producer's.
@@ -1051,11 +1115,13 @@ Two header styles show up in the wild, and it matters which one a tool expects:
 | Header | Format | Notes |
 |---|---|---|
 | `-----BEGIN PRIVATE KEY-----` | PKCS#8 | Algorithm-agnostic wrapper (RSA, EC, Ed25519 all use it). What `openssl req -newkey` and `genpkey` produce by default on OpenSSL 3.x — confirmed against this repo's exact command above, so this is what `generate-certs.sh` actually writes |
-| `-----BEGIN RSA PRIVATE KEY-----` | PKCS#1 | RSA-only, older format; still produced by `openssl genrsa` and seen in older tooling/exports |
+| `-----BEGIN RSA PRIVATE KEY-----` | PKCS#1 | RSA-only, older format. OpenSSL 1.1's `genrsa` wrote it; OpenSSL 3 writes it only with `-traditional`. Still seen in older tooling and exports |
 | `-----BEGIN ENCRYPTED PRIVATE KEY-----` | PKCS#8, encrypted | The key content is itself encrypted with a passphrase (`-aes256` at generation) |
 
 Converting between them re-wraps the same key, it doesn't create a new one:
-`openssl rsa -in key.pem -out key.pem` → PKCS#1, `openssl pkey -in key.pem -out key.pem` → PKCS#8.
+`openssl rsa -in key.pem -traditional -out key-pkcs1.pem` → PKCS#1,
+`openssl pkey -in key-pkcs1.pem -out key-pkcs8.pem` → PKCS#8. On OpenSSL 3, `openssl rsa` without
+`-traditional` writes PKCS#8.
 
 Once `service-producer.key` is folded into `service-producer-keystore.p12`
 ([4.1](#how-mutual-tls-is-enforced)), this same field structure sits inside the PKCS#12 file's
@@ -1320,29 +1386,29 @@ More on the private key itself: [13.6](#qa-private-key). Signature algorithms in
 
 <!-- Library classes mentioned above, linked to their source at the versions this project builds with. -->
 
-[ConfigurationProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/context/properties/ConfigurationProperties.java
-[DataSourceProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-jdbc/src/main/java/org/springframework/boot/jdbc/autoconfigure/DataSourceProperties.java
+[ConfigurationProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/context/properties/ConfigurationProperties.java
+[DataSourceProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-jdbc/src/main/java/org/springframework/boot/jdbc/autoconfigure/DataSourceProperties.java
 [DecryptionException]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/exception/DecryptionException.java
-[DefaultSslManagerBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslManagerBundle.java
+[DefaultSslManagerBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslManagerBundle.java
 [EnableEncryptablePropertiesBeanFactoryPostProcessor]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/configuration/EnableEncryptablePropertiesBeanFactoryPostProcessor.java
 [EncryptablePropertyDetector]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/EncryptablePropertyDetector.java
 [EncryptablePropertyResolver]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/EncryptablePropertyResolver.java
-[Environment]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-core/src/main/java/org/springframework/core/env/Environment.java
+[Environment]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-core/src/main/java/org/springframework/core/env/Environment.java
 [HttpClient]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.net.http/share/classes/java/net/http/HttpClient.java
-[HttpClientSettings]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/HttpClientSettings.java
+[HttpClientSettings]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/HttpClientSettings.java
 [KeyManagerFactory]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/KeyManagerFactory.java
 [KeyStore]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/java/security/KeyStore.java
 [LdapName]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.naming/share/classes/javax/naming/ldap/LdapName.java
-[PropertySource]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-core/src/main/java/org/springframework/core/env/PropertySource.java
+[PropertySource]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-core/src/main/java/org/springframework/core/env/PropertySource.java
 [RandomIvGenerator]: https://github.com/jasypt/jasypt/blob/jasypt-1.9.3/jasypt/src/main/java/org/jasypt/iv/RandomIvGenerator.java
-[RequiredArgsConstructor]: https://github.com/projectlombok/lombok/blob/v1.18.46/src/core/lombok/RequiredArgsConstructor.java
-[ResourceAccessException]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/client/ResourceAccessException.java
-[RestClient]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/client/RestClient.java
-[Slf4j]: https://github.com/projectlombok/lombok/blob/v1.18.46/src/core/lombok/extern/slf4j/Slf4j.java
-[SslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundle.java
-[SslConnectorCustomizer]: https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/SslConnectorCustomizer.java
+[RequiredArgsConstructor]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/RequiredArgsConstructor.java
+[ResourceAccessException]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/client/ResourceAccessException.java
+[RestClient]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/client/RestClient.java
+[Slf4j]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/extern/slf4j/Slf4j.java
+[SslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundle.java
+[SslConnectorCustomizer]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/SslConnectorCustomizer.java
 [SSLContext]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLContext.java
 [SSLHandshakeException]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLHandshakeException.java
 [StringEncryptor]: https://github.com/jasypt/jasypt/blob/jasypt-1.9.3/jasypt/src/main/java/org/jasypt/encryption/StringEncryptor.java
 [TrustManagerFactory]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/TrustManagerFactory.java
-[Value]: https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-beans/src/main/java/org/springframework/beans/factory/annotation/Value.java
+[Value]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-beans/src/main/java/org/springframework/beans/factory/annotation/Value.java

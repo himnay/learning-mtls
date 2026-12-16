@@ -1,0 +1,36 @@
+%% RFC 8705 in this repo: mTLS client authentication + certificate-bound access token.
+%% Rendered to docs/images/rfc8705-sequence.png by docs/diagrams/render.sh (README section 20.10).
+%% "#" starts a comment in a sequence diagram: write it as #35; (x5t#35;S256), < and > as #lt; #gt;
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Arial", "fontSize": "15px", "actorBkg": "#e8f1fd", "actorBorder": "#3b6fb6", "actorTextColor": "#0b2545", "noteBkgColor": "#fff8dc", "noteBorderColor": "#c9a227", "noteTextColor": "#1b1b1b", "signalColor": "#37474f", "signalTextColor": "#1b1b1b", "sequenceNumberColor": "#ffffff"}, "sequence": {"actorFontFamily": "Arial", "messageFontFamily": "Arial", "noteFontFamily": "Arial", "mirrorActors": false, "messageMargin": 24, "noteMargin": 12, "boxMargin": 8, "actorMargin": 50}}}%%
+sequenceDiagram
+    autonumber
+    participant C as service-consumer<br/>keystore: CN=service-consumer
+    participant K as Keycloak<br/>:8543 HTTPS + mTLS · :8180 HTTP
+    participant P as service-producer :8443<br/>client-auth: need
+    participant A as Attacker<br/>copied token + own trusted cert
+
+    rect rgb(232, 245, 233)
+    Note over C,K: RFC 8705 §2 · mutual-TLS client authentication (tls_client_auth)
+    C->>K: TLS handshake to :8543 · Certificate + CertificateVerify<br/>(signed with the private key = proof of possession)
+    Note right of K: chain → demo root CA<br/>(keycloak/tls/truststore.p12)
+    C->>K: POST /realms/mtls-demo/protocol/openid-connect/token<br/>grant_type=client_credentials · client_id=service-consumer<br/>scope=greetings.read · no client_secret, no Authorization header
+    Note right of K: client-x509: subject DN<br/>= O=com.org,CN=service-consumer ?<br/>else 401 invalid_client<br/>x5t#35;S256 = base64url(SHA-256(DER cert))
+    K-->>C: 200 · access_token (RS256 JWT)<br/>aud=service-producer · scope=greetings.read<br/>cnf = { x5t#35;S256 : 0Hqcin9j…yrybyk }
+    end
+
+    rect rgb(227, 242, 253)
+    Note over C,P: RFC 8705 §3 · certificate-bound access token
+    C->>P: TLS handshake to :8443 with the SAME certificate (same SSL bundle)
+    Note left of P: Tomcat: chain → demo root CA<br/>ClientCertificateFilter: CN allow-listed ? else 403
+    C->>P: GET /api/v1/greetings/{name} · Authorization: Bearer #lt;token#gt;
+    P->>K: GET :8180 …/openid-connect/certs (JWKS, cached by kid)
+    Note left of P: KidJwtDecoder: signature · iss · exp · aud ? else 401<br/>CertificateBoundTokenValidator: SHA-256 of the<br/>handshake certificate = cnf.x5t#35;S256 ? else 401<br/>scope greetings.read ? else 403
+    P-->>C: 200 · greeting
+    end
+
+    rect rgb(255, 235, 238)
+    Note over P,A: Stolen token, other certificate<br/>(even one with CN=service-consumer)
+    A->>P: TLS handshake with its own certificate<br/>(passes the CA and CN checks)
+    A->>P: GET /api/v1/greetings/{name}<br/>Authorization: Bearer #lt;copied token#gt;
+    P-->>A: 401 · WWW-Authenticate: Bearer error="invalid_token",<br/>error_description="x5t#35;S256 of the client certificate<br/>does not match the cnf claim of the access token"
+    end
