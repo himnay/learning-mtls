@@ -100,21 +100,16 @@ Both sides validate each other:
 
 ### <span style="color:hsl(20,80%,58%)">4.1 Key material</span>
 
-**X.509** is the ITU-T standard that defines the format of a public-key certificate — a
-data structure that binds a public key to an identity (the *subject*), signed by an
-*issuer* (a CA), valid for a given period, and carrying extensions such as key usage and
-subject alternative names. Every `.crt` file and every certificate entry inside the
-`.p12` stores below is an X.509 certificate.
-
-The subject is whatever identity the certificate was issued to. In
-`service-consumer-keystore.p12` the subject is `CN=service-consumer` — this module's own
-identity, presented as the client cert to the producer and also as the server cert on
-`:9443`. The CA cert bundled alongside it has itself as subject (it's self-signed).
+The consumer has one identity, `CN=service-consumer`, and uses it in both directions: as the client
+certificate towards the producer and Keycloak, and as the server certificate on `:9443`.
 
 | File (classpath)                     | Contains | Used for |
 |--------------------------------------|----------|----------|
 | `ssl/service-consumer-keystore.p12`  | private key + cert `CN=service-consumer` (EKU `serverAuth,clientAuth`) + CA cert | Client cert sent to the producer; also server cert for `:9443` |
-| `ssl/truststore.p12`                 | demo root CA only | Validating the producer's server certificate |
+| `ssl/truststore.p12`                 | demo root CA only | Validating the server certificates of the producer and Keycloak |
+
+What a certificate, keystore and truststore are is explained in the
+[root README — PKI, keystores, TLS handshake](../README.md#pki).
 
 Regenerate with this module's own script (shares the root CA in `../certs/out` with the producer's script):
 
@@ -127,9 +122,7 @@ rebuilds `truststore.p12`. The script is excluded from the jar.
 
 The producer's script issues its own, separate `CN=service-consumer` test certificate (in
 `service-producer/src/test/resources/ssl/`), so regenerating here doesn't touch that one. Both
-scripts write `../certs/out`, and the last one to run wins. Keystore vs
-truststore, X.509 fields, PKCS#12 and the mTLS handshake are explained in
-[root README — PKI, keystores, TLS handshake](../README.md#pki).
+scripts write `../certs/out`, and the last one to run wins.
 
 ### <span style="color:hsl(80,80%,50%)">4.2 Wiring</span>
 
@@ -152,14 +145,15 @@ public class ProducerFeignConfiguration {        // deliberately not a @Configur
     @Bean
     Client producerFeignClient(SslBundles sslBundles, ProducerClientProperties properties) {
         HttpClientSettings settings = HttpClientSettings.ofSslBundle(sslBundles.getBundle(properties.sslBundle()))
-                .withConnectTimeout(properties.timeout());
+                .withConnectTimeout(properties.timeout())
+                .withRedirects(HttpRedirects.DONT_FOLLOW);
 
         return new Http2Client(new JdkHttpClientBuilder().build(settings));
     }
 
     @Bean
     Request.Options producerFeignOptions(ProducerClientProperties properties) {
-        return new Request.Options(properties.timeout(), properties.timeout(), true);
+        return new Request.Options(properties.timeout(), properties.timeout(), false);
     }
 }
 ```
@@ -173,6 +167,10 @@ public class ProducerFeignConfiguration {        // deliberately not a @Configur
 - **Only a connect timeout on the settings.** `JdkHttpClientBuilder` rejects a read timeout
   (`'settings' must not have a 'readTimeout'`) because the JDK `HttpClient` has no client-wide one.
   Feign's [`Request.Options`][Request] supplies it per request instead.
+- **Redirects are not followed.** The producer sends none, and following one could leave mTLS: a redirect
+  to `http://` would let an unauthenticated server answer in the producer's place. A redirect becomes a
+  `502` instead. The `false` in `Request.Options` has to match the client's own setting, otherwise
+  Feign's `Http2Client` quietly builds a second client from the options.
 - **Retries:** Spring Cloud OpenFeign's default [`Retryer`][Retryer] is `NEVER_RETRY`, so a failed handshake
   is not retried.
 - **A third bean, `producerBearerTokenInterceptor`, adds the access token.** It's a Feign
@@ -229,7 +227,7 @@ from the token we sent the producer. Without a token: `401`; with a token lackin
 | TLS handshake fails (untrusted producer cert, producer rejects our cert), connection refused, timeout | [`feign.RetryableException`][RetryableException] (Feign wraps the [`IOException`][IOException]) | `502` — `service-producer unreachable or TLS handshake failed` |
 | Keycloak unreachable or refuses our client certificate (no call to the producer is made) | `OAuth2AuthorizationException` | `502` — `Could not obtain an access token for service-producer` |
 | Producer `404` (unknown language) | [`FeignException.NotFound`][FeignException] | `404` — `Greeting not found upstream` |
-| Producer `401`/`403` or any other error | `FeignException` | `502` — `service-producer responded <status>`, e.g. `service-producer responded 403` |
+| Producer `401`/`403`, a redirect, or any other error | `FeignException` | `502` — `service-producer responded <status>`, e.g. `service-producer responded 403` |
 
 Every error body is `application/problem+json`, for example:
 
@@ -317,19 +315,19 @@ mocked with [`@MockitoBean`][MockitoBean], tokens simulated with Spring Security
 | `missingAccessTokenIsUnauthorized` | no token → `401` |
 | `tokenWithoutHelloScopeIsForbidden` | token with `SCOPE_greetings.read` only → `403` |
 
-`MtlsTokenRequestTest` ([`@SpringBootTest`][SpringBootTest]) checks the RFC 8705 token request. It
-starts a fake token endpoint, a JDK `HttpsServer` on `127.0.0.1` that requires a client certificate
-and trusts `ssl/truststore.p12`, and points `oauth.mtls-token-uri` at it:
+`MtlsTokenRequestTest` ([`@SpringBootTest`][SpringBootTest]) runs this module's real clients and its own
+keystore over real TLS. A JDK `HttpsServer` on `127.0.0.1` requires a client certificate and plays both
+Keycloak's token endpoint and the producer:
 
 | Test | Expected |
 |---|---|
 | `tokenRequestAuthenticatesWithTheFeignBundlesCertificateAndNoSecret` | The handshake carries the SSL bundle's certificate (`O=com.org,CN=service-consumer`). The form has `grant_type`, `client_id` and `scope`, but no `client_secret` or `client_assertion`, and there is no `Authorization` header. The returned token is the one the manager hands out |
+| `producerCallPresentsTheSameCertificateAndTheTokenBoundToIt` | The Feign call presents the same certificate and sends the token as `Authorization: Bearer` |
+| `redirectFromTheProducerIsNotFollowed` | A `302` to a plain-HTTP server fails with status `302`, and that server gets no request |
 
-No automated test drives this module's Feign client + SSL bundle against a live producer. The mTLS
-handshake is tested from the producer side: `service-producer`'s `MtlsIntegrationTest` uses the
-producer module's own `CN=service-consumer` test keystore (`service-producer/src/test/resources/ssl/`).
-That is a separately issued key pair, not this module's keystore. To check this module's wiring end to
-end, use the `curl` flow in [Running locally](#running-locally).
+The producer's own checks are tested in `service-producer`'s `MtlsIntegrationTest`, with that module's
+separately issued `CN=service-consumer` test keystore. No automated test runs both applications
+together; for that, use the `curl` flow in [Running locally](#running-locally).
 
 <a id="project-layout"></a>
 ## <span style="color:hsl(260,60%,65%)">10. 📁 <a name="h-10-project-layout"><img src="images/icons/heading/README/10-project-layout.svg" height="36" align="middle" alt="Project layout"></a></span>
@@ -360,7 +358,7 @@ service-consumer
     │       ├── banner.txt
     │       └── ssl/generate-certs.sh, service-consumer-keystore.p12, truststore.p12
     └── test/java/com/org/mtls/consumer
-        ├── config/MtlsTokenRequestTest.java         RFC 8705 token request against a fake mTLS endpoint
+        ├── config/MtlsTokenRequestTest.java         token request + Feign call against a fake mTLS server
         └── controller/HelloControllerTest.java
 ```
 
@@ -468,60 +466,15 @@ Keystore vs truststore and the store formats are covered in
 
 **Q:** Does the CA mail you the private key?
 
-**A:** No. In the normal flow the CA never has the private key, so it has nothing to send. You generate
-the key pair and send a **CSR** (certificate signing request): your public key and subject, signed
-with your private key to prove you hold it. The CA checks who you are, signs the public key and sends
-back only the certificate.
+**A:** No. You generate the key pair and send the CA only a **CSR**: your public key and name, signed with
+your private key. The CA sends back a certificate. It never has the private key, so it has nothing to
+mail. For this module, `service-consumer.key` is created by `generate-certs.sh` and goes straight into
+`service-consumer-keystore.p12`.
 
-```mermaid
-sequenceDiagram
-    participant You as You (service-consumer host)
-    participant CA
-    You->>You: generate key pair → service-consumer.key (never leaves)
-    You->>CA: CSR = public key + subject, signed with the private key
-    CA->>CA: verify identity or domain, sign the public key
-    CA-->>You: service-consumer.crt + CA chain
-    You->>You: key + certificate + chain → service-consumer-keystore.p12
-```
-
-```bash
-# -addext requests the SAN: this certificate is also the :9443 server certificate
-openssl req -new -newkey rsa:2048 -nodes -sha256 \
-  -keyout service-consumer.key -out service-consumer.csr \
-  -subj "/CN=service-consumer/O=com.org" \
-  -addext "subjectAltName=DNS:service-consumer,DNS:localhost,IP:127.0.0.1"
-# send service-consumer.csr to the CA and keep service-consumer.key private
-```
-
-`generate-certs.sh` plays both roles on one machine. It creates the key and CSR, then signs the CSR
-with the demo CA's `ca.key`, which stays in the git-ignored `certs/out` at the repo root. No private
-key ever travels.
-
-**Exception: the CA generates the key for you.** Some CAs, enterprise PKI portals (for example
-Microsoft AD CS web enrollment or Venafi) and cloud consoles can create the key pair on their side.
-You then download a password-protected `.pfx`/`.p12` holding key, certificate and chain. That file
-already is a keystore: point `SSL_KEYSTORE_LOCATION` at it and set `key.alias` to its entry (see
-`keytool -list`), or convert it:
-
-```bash
-keytool -importkeystore -srckeystore download.pfx -srcstoretype PKCS12 \
-  -destkeystore service-consumer-keystore.p12 -deststoretype PKCS12
-```
-
-> ⚠️ Whoever generated the key has seen it. Treat a private key sent **by email** as compromised:
-> mail servers and inboxes keep copies. Prefer the CSR flow. If server-side generation is
-> unavoidable, download over HTTPS and protect the file with a strong password.
-
-**So where is my key?** Wherever the CSR was made:
-
-- **openssl:** the `.key` file next to the `.csr`.
-- **keytool:** inside the `.jks`/`.p12` used with `keytool -certreq`.
-- **IIS / Windows:** in the Windows certificate store. Complete the certificate request, then export
-  a `.pfx`.
-- **A teammate or ops made the CSR:** ask them.
-
-Not found anywhere? Then it is lost. Create a new key and CSR and ask the CA to reissue the
-certificate (rekey); most CAs do that free of charge while the certificate is still valid.
+If your CA or PKI portal did generate the key for you, or you can't find your key, see the full answer in
+the [producer README, 13.2](../service-producer/README.md#qa-ca-private-key). What a CSR contains is in
+its [13.8](../service-producer/README.md#qa-csr), and the issuing steps are drawn in the
+[root README, 7.2](../README.md#csr-flow).
 
 <a id="qa-when-stores-used"></a>
 ### <span style="color:hsl(300,70%,60%)">12.3 When exactly are the keystore and the truststore used?</span>
@@ -529,11 +482,12 @@ certificate (rekey); most CAs do that free of charge while the certificate is st
 **Q:** When exactly are the truststore and the keystore used in the service-consumer microservice?
 What does Spring Boot do with them at startup, and what happens when an HTTPS request comes in?
 
-**A:** Spring Boot **reads** both files once, while the application starts, and turns them into two
-[`SSLContext`][SSLContext]s:
+**A:** Spring Boot **reads** both files once, while the application starts, and builds three
+[`SSLContext`][SSLContext]s from them:
 
 - one inside Tomcat, for inbound HTTPS on `:9443`;
-- one inside the Feign client's JDK [`HttpClient`][HttpClient], for outbound calls to the producer.
+- one inside the token client, for fetching access tokens from Keycloak on `:8543`;
+- one inside the Feign client's JDK [`HttpClient`][HttpClient], for calls to the producer.
 
 From then on the stores are only **consulted during a TLS handshake**: the keystore through the key
 managers inside those contexts, the truststore through their trust managers. A request over an
@@ -542,9 +496,9 @@ signs the handshake, and the traffic is encrypted with session keys that the han
 
 | When | Keystore `service-consumer-keystore.p12` | Truststore `truststore.p12` |
 |---|---|---|
-| Startup | read once, then built into both `SSLContext`s | read once, then built into both `SSLContext`s |
+| Startup | read once, then built into all three `SSLContext`s | read once, then built into all three `SSLContext`s |
 | A caller opens a connection to `:9443` | ✅ Tomcat sends the `CN=service-consumer` certificate and signs the handshake | ❌ loaded in Tomcat but never asked: `:9443` requests no client certificate |
-| First call to the producer (new connection) | ✅ answers the producer's `CertificateRequest` | ✅ checks the producer's certificate chain and hostname |
+| New connection to Keycloak `:8543` or to the producer | ✅ answers the server's `CertificateRequest` | ✅ checks the server's certificate chain and hostname |
 | Next calls over the same connection | ❌ | ❌ |
 | New connection that resumes the TLS session | ❌ | ❌ |
 
@@ -555,7 +509,7 @@ signs the handshake, and the traffic is encrypted with session keys that the han
 flowchart TD
     Y["application.yml<br/>spring.ssl.bundle.jks.service-consumer"] --> R["1. SslAutoConfiguration registers the bundle<br/>in SslBundles (files not read yet)"]
     R --> T["2. Tomcat is created: SslConnectorCustomizer<br/>calls getKeyStore() and getTrustStore()<br/>both .p12 files read here, once"]
-    T --> F["3. Feign client bean: JdkHttpClientBuilder<br/>calls bundle.createSslContext()<br/>SSLContext for outbound calls"]
+    T --> F["3. Token client and Feign client are created:<br/>each calls bundle.createSslContext()<br/>two SSLContexts for outbound calls"]
     F --> S["4. Tomcat starts and builds its own SSLContext<br/>from the KeyStore objects it was given"]
     S --> D["Started ConsumerApplication"]
 ```
@@ -576,15 +530,16 @@ flowchart TD
 
    A wrong path or password fails right here, before anything else starts:
    `Could not load store: … Could not load store from 'file:/…'`.
-3. **The Feign client is built** during bean creation. `ProducerFeignConfiguration` fetches the
-   bundle from `SslBundles` and passes it to [`JdkHttpClientBuilder`][JdkHttpClientBuilder], which calls
+3. **The two outbound clients are built** during bean creation: the token client in
+   `ProducerClientConfig` and the Feign client in `ProducerFeignConfiguration`. Each fetches the bundle
+   from `SslBundles` and passes it to [`JdkHttpClientBuilder`][JdkHttpClientBuilder], which calls
    [`SslBundle.createSslContext()`][SslBundle]. Behind that call, [`DefaultSslManagerBundle`][DefaultSslManagerBundle]:
    - checks that `key.alias` exists in the keystore;
    - builds a [`KeyManagerFactory`][KeyManagerFactory] from the keystore, wrapped in Spring's [`AliasKeyManagerFactory`][AliasKeyManagerFactory];
    - builds a PKIX [`TrustManagerFactory`][TrustManagerFactory] from the truststore;
    - calls [`SSLContext.init(keyManagers, trustManagers, null)`][SSLContext].
 
-   The context goes into [`HttpClient.newBuilder().sslContext(...)`][HttpClient], together with [`SSLParameters`][SSLParameters]
+   Each context goes into its own [`HttpClient.newBuilder().sslContext(...)`][HttpClient], together with [`SSLParameters`][SSLParameters]
    carrying the enabled protocols. JSSE logs `found key for : service-consumer` and
    `adding as trusted certificates` on the `main` thread.
 4. **Tomcat starts** at the end of the refresh. It builds its own `SSLContext` from the `KeyStore`
@@ -594,38 +549,34 @@ flowchart TD
 
 After startup the files are not read again, so replacing them on disk has no effect until a restart.
 With `reload-on-update: true` and `file:` locations, Boot's file watcher re-registers the bundle and
-pushes it to Tomcat (`SslConnectorCustomizer.update`). The Feign `HttpClient`, however, keeps the
-`SSLContext` it was built with.
+pushes it to Tomcat (`SslConnectorCustomizer.update`). The two outbound `HttpClient`s, however, keep the
+`SSLContext` they were built with.
 
 <a id="qa-stores-per-request"></a>
 ### <span style="color:hsl(260,60%,65%)">12.5 What happens when an HTTPS request comes in</span>
 
 ```mermaid
 sequenceDiagram
-    participant U as curl / browser
-    participant T as Tomcat :9443
-    participant H as HelloController
-    participant F as Feign + JDK HttpClient
+    participant U as curl
+    participant T as service-consumer<br/>Tomcat :9443
+    participant F as service-consumer<br/>Feign + HttpClient
     participant P as service-producer :8443
-    U->>T: ClientHello
-    Note over T: KEYSTORE: key alias service-consumer,<br/>certificate sent, private key signs CertificateVerify
-    T-->>U: handshake finished, no CertificateRequest
-    U->>T: GET /api/v1/hello/himansu?lang=fr (encrypted)
-    T->>H: Spring MVC dispatches the decrypted request
-    H->>F: ProducerClient.fetchGreeting(himansu, fr)
-    alt no open connection to the producer
-        F->>P: ClientHello
-        P-->>F: CertificateRequest, Certificate CN=service-producer
-        Note over F: TRUSTSTORE: does the chain end at the demo root CA?<br/>does the SAN cover localhost?
-        Note over F: KEYSTORE: key for a CA the producer accepts,<br/>certificate sent, private key signs CertificateVerify
-    else connection pooled, or TLS session resumed
-        Note over F: no certificates exchanged, neither store used
+    U->>T: TLS handshake
+    Note over T: KEYSTORE: send certificate, sign the handshake
+    U->>T: GET /api/v1/hello/himansu + token
+    Note over T: token valid, scope hello.read?
+    T->>F: ProducerClient.fetchGreeting(himansu, fr)
+    Note over F: own token: cached, or fetched from Keycloak :8543<br/>over a handshake like the one below
+    opt no open connection to the producer
+        F->>P: TLS handshake starts
+        P-->>F: certificate + CertificateRequest
+        Note over F: TRUSTSTORE: check the producer's certificate<br/>KEYSTORE: send ours, sign the handshake
+        F->>P: certificate + signature
     end
-    F->>P: GET /api/v1/greetings/himansu?lang=fr (encrypted)
-    P-->>F: 200 greeting JSON
-    F-->>H: Greeting
-    H-->>T: HelloResponse
-    T-->>U: 200 JSON (encrypted)
+    F->>P: GET /api/v1/greetings/himansu + token
+    P-->>F: 200 greeting
+    F-->>T: Greeting
+    T-->>U: 200 HelloResponse
 ```
 
 **Inbound on `:9443`: keystore only.** Tomcat's NIO connector accepts the connection and runs the
@@ -633,11 +584,13 @@ server side of the handshake on an [`SSLEngine`][SSLEngine] from its [`SSLContex
 configured alias (`matching alias: service-consumer`), and Tomcat sends that certificate chain and
 signs `CertificateVerify` with the private key. It sends no `CertificateRequest`, because
 `certificateVerification` is `none`, so the truststore stays idle. Only after the handshake does Tomcat
-decrypt the request and hand it to [`DispatcherServlet`][DispatcherServlet]. That's why `:9443` keeps working in the
+decrypt the request and pass it through Spring Security's token check to
+[`DispatcherServlet`][DispatcherServlet]. That's why `:9443` keeps working in the
 rogue-truststore test under [Running locally](#running-locally).
 
 **Outbound from Feign to the producer: both stores.** `HelloController` calls `ProducerClient`, and
-Feign's [`Http2Client`][Http2Client] passes the request to the JDK [`HttpClient`][HttpClient]. The client first looks for an open
+Feign first asks for an access token (usually cached; otherwise the token client fetches one from Keycloak,
+in a handshake that uses both stores the same way). Its [`Http2Client`][Http2Client] then passes the request to the JDK [`HttpClient`][HttpClient]. The client first looks for an open
 connection to `localhost:8443`. Only when there is none does it open one and run the client side of
 the handshake on the Feign `SSLContext`:
 
@@ -718,9 +671,10 @@ check *the other side*.
   the handshake with its private key. It needs a truststore only if it verifies client certificates.
 
 **What that means for this module.** The consumer uses its keystore for both roles: as the client
-certificate towards the producer and as the server certificate on `:9443`. Spring Boot hands the same
-bundle to two places: to Tomcat through `server.ssl.bundle` (the server role on `:9443`), and to the
-Feign client through `clients.producer.ssl-bundle` (the client role towards the producer).
+certificate towards the producer and Keycloak, and as the server certificate on `:9443`. Spring Boot hands the same
+bundle to three places: to Tomcat through `server.ssl.bundle` (the server role on `:9443`), and to the
+Feign client and the token client through `clients.producer.ssl-bundle` (the client role towards the
+producer and Keycloak).
 
 - If the consumer exposed no API at all, it would still need `service-consumer-keystore.p12`, because
   the producer runs `client-auth: need`.
@@ -763,12 +717,13 @@ things, and neither comes from a keystore:
 sequenceDiagram
     participant C as Client, no keystore
     participant S as Server, with keystore
-    C->>S: ClientHello + ephemeral X25519 public key
-    S-->>C: ServerHello + ephemeral X25519 public key
-    Note over C,S: both derive the same session keys (ECDHE)
-    S-->>C: Certificate chain + CertificateVerify signed with the server's private key
-    Note over C: TRUSTSTORE: does the chain end at a trusted CA?<br/>does the SAN cover the host?
+    C->>S: ClientHello + ephemeral public key
+    S-->>C: ServerHello + ephemeral public key
+    Note over C,S: both derive the same session keys
+    S-->>C: Certificate chain
+    S-->>C: CertificateVerify, signed with the server's private key
     S-->>C: Finished
+    Note over C: TRUSTSTORE: does the chain end at a trusted CA?<br/>does the SAN cover the host?
     C->>S: Finished, then the encrypted HTTP request
 ```
 
@@ -837,22 +792,9 @@ stores, for two different jobs:
 | **Truststore** (CA certificates) | Verify the *server's* certificate chain and hostname | trust managers, from `TrustManagerFactory` |
 | **Keystore** (own private key + certificate chain) | Answer the server's `CertificateRequest`: send the *client* certificate chain and sign `CertificateVerify` with the private key | key managers, from `KeyManagerFactory` |
 
-```mermaid
-sequenceDiagram
-    participant C as Client, keystore + truststore
-    participant S as Server, client-auth need
-    C->>S: ClientHello + ephemeral key share
-    S-->>C: ServerHello + ephemeral key share
-    Note over C,S: session keys from ECDHE, exactly as in one-way TLS
-    S-->>C: CertificateRequest listing the CAs it accepts
-    S-->>C: server Certificate + CertificateVerify
-    Note over C: TRUSTSTORE: server chain and SAN
-    S-->>C: Finished
-    Note over C: KEYSTORE: pick a key whose certificate<br/>chains to one of the accepted CAs
-    C->>S: client Certificate + CertificateVerify signed with the client's private key
-    Note over S: server truststore checks the client chain,<br/>then the app checks the identity (CN allow-list)
-    C->>S: Finished, then the encrypted HTTP request
-```
+In the message flow, three things are added to the diagram above: the server sends a
+`CertificateRequest`, and the client answers with its own `Certificate` and `CertificateVerify`. The
+full mTLS handshake is drawn in the [root README, 10.5](../README.md#the-mtls-handshake).
 
 The client's private key never leaves the client. `CertificateVerify` carries only a signature over the
 handshake so far. The server checks that signature with the public key from the client's certificate,

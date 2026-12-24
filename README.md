@@ -4,7 +4,7 @@
 ## <span style="color:hsl(141,80%,58%)"><a name="h-00-table-of-contents"><img src="images/icons/heading/README/00-table-of-contents.svg" height="36" align="middle" alt="Table of contents"></a></span>
 
 1. 🎯 [Overview](#overview)
-    - 1.1 [mTLS in one picture — CA, keys, keystores, truststores and the two APIs](#mtls-in-one-picture)
+    - 1.1 [mTLS in one picture](#mtls-in-one-picture)
 2. 🧩 [Modules](#modules)
 3. 🏗️ [Maven structure](#maven-structure)
 4. 🔑 [Certificates and generate scripts](#certificates)
@@ -52,7 +52,6 @@
 12. 🌱 [How Spring Boot wires TLS (SSL bundles → JSSE)](#spring-ssl-wiring)
 13. 🔑 [Secrets at rest — Jasypt `ENC(...)`](#secrets-at-rest)
     - 13.1 [Is Jasypt symmetric? — Jasypt vs mTLS](#jasypt-symmetric)
-    - 13.2 [Decrypt a value locally](#jasypt-decrypt-locally)
 14. 🔍 [Inspecting and debugging](#inspecting-the-material)
     - 14.1 [Server-side TLS handshake trace](#tls-handshake-trace)
 15. 🏭 [Production hardening checklist](#production-hardening)
@@ -105,228 +104,65 @@ flowchart LR
 ```
 
 <a id="mtls-in-one-picture"></a>
-### <span style="color:hsl(200,80%,55%)">1.1 mTLS in one picture — CA, keys, keystores, truststores and the two APIs</span>
+### <span style="color:hsl(200,80%,55%)">1.1 mTLS in one picture</span>
 
-One diagram from the CA issuing certificates to a greeting coming back through both APIs. It shows
-what each file holds, when it is read, and which store answers which question during the handshake.
-Sections [7.2](#csr-flow) (CSR), [7.4](#path-validation) (path validation),
-[8.1](#keystore-vs-truststore) (stores) and [10.5](#the-mtls-handshake) (wire-level handshake) zoom
-into the individual steps.
+The whole project is one story in three parts. A CA gives each service a certificate, each service
+loads its stores at startup, and then a greeting travels through both APIs:
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant CA as mTLS Demo Root CA<br/>ca.key 🔐 · ca.crt
-    participant U as curl / Insomnia<br/>trusts ca.crt
-    box rgba(80,160,255,0.12) service-consumer
-        participant CKS as consumer keystore.p12<br/>PrivateKeyEntry
-        participant CTS as consumer truststore.p12<br/>trustedCertEntry
-        participant C as service-consumer<br/>:9443 · Feign → JDK HttpClient
-    end
-    box rgba(255,140,80,0.12) service-producer
-        participant P as service-producer<br/>:8443 · Tomcat · client-auth=need
-        participant PTS as producer truststore.p12<br/>trustedCertEntry
-        participant PKS as producer keystore.p12<br/>PrivateKeyEntry
-    end
+    participant CA as Demo root CA
+    participant U as curl / Insomnia
+    participant C as service-consumer :9443
+    participant P as service-producer :8443
 
-    rect rgba(160,160,160,0.10)
-    Note over CA,PKS: ① BUILD TIME — generate-certs.sh issues both identities from one CA
-    CA->>CA: openssl req -x509 rsa:4096 → ca.key (private, stays in certs/out) + ca.crt (self-signed, public)
-    C->>C: generate an RSA-2048 key pair — the private key never leaves this service
-    C->>CA: CSR: CN=service-consumer, SAN localhost + 127.0.0.1, public key, signed with its own private key
-    CA->>CA: check the CSR signature, then sign the certificate with ca.key<br/>EKU serverAuth + clientAuth, valid 825 days
-    CA-->>C: service-consumer.crt = identity + public key + CA signature
-    C->>CKS: pkcs12 -export: private key + chain [service-consumer.crt, ca.crt]<br/>alias service-consumer, password changeit
-    CA->>CTS: keytool -importcert ca.crt, alias mtls-demo-ca (certificate only, no key)
-    Note over P,PKS: same steps for service-producer: own key pair → CSR → certificate signed by the same CA
-    P->>PKS: private key + chain [service-producer.crt, ca.crt], alias service-producer
-    CA->>PTS: ca.crt, alias mtls-demo-ca
-    CA->>U: ca.crt (insomnia-certs/ca.crt, curl --cacert)
-    end
+    Note over CA,P: Build time: generate-certs.sh
+    CA->>C: certificate CN=service-consumer, signed by the CA, plus ca.crt
+    CA->>P: certificate CN=service-producer, signed by the CA, plus ca.crt
 
-    rect rgba(120,200,120,0.10)
-    Note over CA,PKS: ② STARTUP — Spring Boot SSL bundles become JSSE managers
-    C->>CKS: open with the password → KeyManager (private key + chain)
-    C->>CTS: open → TrustManager (trust anchor = the CA's public key)
-    P->>PKS: open → KeyManager
-    P->>PTS: open → TrustManager. client-auth=need: every caller must send a certificate
-    end
+    Note over C,P: Startup
+    C->>C: load keystore (who am I?) and truststore (whom do I trust?)
+    P->>P: load keystore and truststore, client-auth: need
 
-    rect rgba(80,160,255,0.08)
-    Note over U,C: ③ CONSUMER API — one-way TLS on :9443
-    U->>C: ClientHello
-    CKS-->>C: KeyManager → alias service-consumer (the same identity serves :9443)
-    C->>U: Certificate [service-consumer, CA] + CertificateVerify (signed with the consumer private key)
-    U->>U: chain ends at ca.crt ✓ · SAN localhost ✓ · signature ✓ (no client certificate: :9443 does not ask)
-    U->>C: 🔒 GET /api/v1/hello/himansu?lang=fr · Authorization: Bearer (scope hello.read)
-    Note over C: token checked (section 20), then the consumer calls the producer
-    end
-
-    rect rgba(255,140,80,0.08)
-    Note over C,PKS: ④ mTLS HANDSHAKE — consumer → producer on :8443
-    C->>P: ClientHello + key share
-    P->>C: ServerHello + key share → shared secret, everything after this is encrypted
-    PTS-->>P: acceptable CA names = CN=mTLS Demo Root CA
-    P->>C: CertificateRequest (send a certificate from one of these CAs)
-    PKS-->>P: KeyManager → alias service-producer
-    P->>C: Certificate [service-producer, CA]
-    P->>C: CertificateVerify: handshake transcript signed with the producer private key
-    C->>CTS: TrustManager: does the chain lead to mtls-demo-ca?<br/>CA signature on the leaf · dates · EKU serverAuth · SAN = localhost
-    CTS-->>C: ✓ trusted
-    Note over C: CertificateVerify checked with the public key inside the producer certificate<br/>→ the peer really holds the producer private key
-    C->>CKS: KeyManager: a certificate issued by an acceptable CA → alias service-consumer
-    C->>P: Certificate [service-consumer, CA]
-    C->>P: CertificateVerify: transcript signed with the consumer private key
-    P->>PTS: TrustManager: does the chain lead to mtls-demo-ca?<br/>CA signature · dates · EKU clientAuth (no hostname check for clients)
-    PTS-->>P: ✓ trusted
-    Note over P: CertificateVerify ✓ → the peer really holds the consumer private key
-    Note over C,P: Finished both ways (HMAC over the transcript) → application traffic keys
-    end
-
-    rect rgba(255,200,80,0.08)
-    Note over U,PKS: ⑤ PRODUCER API — HTTP inside the mTLS connection
-    C->>P: 🔒 GET /api/v1/greetings/himansu?lang=fr · Authorization: Bearer (scope greetings.read)
-    Note over P: ClientCertificateFilter: CN of the verified leaf = service-consumer, allow-listed ✓<br/>then the token check, then PostgreSQL
-    P-->>C: 🔒 200 {"message":"Bonjour, himansu !", "callerCn":"service-consumer", "callerClientId":"service-consumer"}
-    C-->>U: 🔒 200 {"consumer":"service-consumer", "callerClientId":"insomnia-client", "upstream":{…}}
-    end
+    Note over U,P: One call
+    U->>C: TLS handshake: only the consumer shows a certificate
+    U->>C: GET /api/v1/hello/himansu + token
+    C->>P: TLS handshake starts
+    P->>C: my certificate and a signature made with my private key. Now yours?
+    C->>P: my certificate and a signature made with my private key
+    C->>P: GET /api/v1/greetings/himansu + token
+    P-->>C: 200 greeting
+    C-->>U: 200 greeting, wrapped
 ```
 
-**The steps in detail**
+- **Build time (1–2).** Each service has its own key pair. The CA signs a certificate that ties the
+  public key to the service's name; the private key stays with the service ([7.2](#csr-flow)). The
+  service's key and certificate go into its **keystore**, the CA's certificate into its **truststore**
+  ([section 8](#stores-and-formats)).
+- **Startup (3–4).** Spring Boot opens both stores and hands them to Tomcat and to the HTTP client
+  ([section 12](#spring-ssl-wiring)).
+- **One-way TLS (5–6).** The caller checks the consumer's certificate against `ca.crt`. The consumer
+  asks for no certificate back; it identifies the caller by an OAuth token.
+- **Mutual TLS (7–9).** Both sides show a certificate and prove they hold its private key. Each checks
+  the other's certificate against its own truststore. [10.5](#the-mtls-handshake) shows the real
+  messages.
+- **The request (10–12).** Being trusted is not yet being allowed: the producer also checks the name in
+  the certificate and the token ([section 11](#authn-vs-authz)). The tokens come from Keycloak, which
+  this picture leaves out; [20.1](#oauth2-two-layers) adds it.
 
-The numbers match the diagram: Mermaid's `autonumber` numbers each arrow, so the grey notes have
-no number of their own.
+Three things to remember:
 
-*① Build time — [`generate-certs.sh`](#certificates) creates the identities (steps 1–10).* Runs
-once, on a developer machine, never in a service.
+- **The certificate is public; the private key is the proof.** Anyone can copy a certificate and send
+  it. Only the holder of the private key can sign the handshake, so a copied certificate is useless on
+  its own.
+- **The keystore speaks, the truststore judges.** Each side proves itself with its own keystore and
+  checks the other with its own truststore. Both truststores hold the same `ca.crt`, so one CA makes
+  both sides trust each other.
+- **The consumer's keystore has two jobs.** `service-consumer` is the server certificate on `:9443` and
+  the client certificate towards the producer.
 
-1. **The CA is born.** `openssl req -x509 -newkey rsa:4096 -days 3650` makes an RSA-4096 key pair
-   and a certificate that the CA signs itself (issuer = subject = `CN=mTLS Demo Root CA`).
-   `ca.key` is the most sensitive file in the project: whoever has it can mint a certificate that
-   both services accept. It stays in `certs/out` and is never copied into a service or committed.
-   `ca.crt` is public: its public key is what everyone later uses to check the CA's signatures.
-2. **The service makes its own key pair.** `openssl req -newkey rsa:2048` generates the
-   `service-consumer` key pair. The private key is the service's real identity; it never goes to
-   the CA or anywhere else, only into the service's own keystore (step 6).
-3. **Certificate Signing Request (CSR).** The CSR holds the name the service wants
-   (`CN=service-consumer, O=com.org`) and its **public** key, and is signed with the service's own
-   private key. That signature proves the requester owns the key in the request. The SANs
-   (`DNS:service-consumer, DNS:localhost, IP:127.0.0.1`) and EKUs come from an extension file
-   the script hands to the CA in step 4 (more in [7.2](#csr-flow)).
-4. **The CA checks and signs.** `openssl x509 -req` checks the CSR's signature, then builds the
-   certificate: subject and public key from the CSR, issuer `CN=mTLS Demo Root CA`, valid 825 days,
-   EKU `serverAuth, clientAuth` (it may act as a TLS server *and* a TLS client), SANs as above.
-   The CA signs the whole thing with `ca.key`. Change one byte afterwards and the signature fails.
-5. **The certificate comes back.** `service-consumer.crt` = identity + public key + CA signature.
-   It contains nothing secret: it is sent in clear in every handshake.
-6. **The keystore is packed.** `openssl pkcs12 -export -name service-consumer -inkey … -in … -certfile ca.crt`
-   puts the private key and the chain `[service-consumer.crt, ca.crt]` (chain length 2) under one
-   alias, a `PrivateKeyEntry`, encrypted with the store password (`changeit` by default,
-   `STORE_PASSWORD` overrides it). The chain travels with the key so the service can send the
-   whole chain in step 17 / 30.
-7. **The truststore is packed.** `keytool -importcert -alias mtls-demo-ca -file ca.crt` puts *only*
-   the CA certificate in, as a `trustedCertEntry`. No private key, no leaf certificate: trusting
-   the CA means trusting every certificate it signs, so one entry is enough.
-8. **Same for the producer.** It repeats steps 2–6 with its own key pair and `CN=service-producer`,
-   and ends with its own `service-producer-keystore.p12`. Both leaves are signed by the **same**
-   CA, which is why each side will accept the other.
-9. **Producer truststore.** The same `ca.crt`, alias `mtls-demo-ca`. Both truststores are
-   identical: `keytool -list` shows the same SHA-256 fingerprint.
-10. **The CA certificate goes to the tools.** curl (`--cacert ca.crt`) and Insomnia
-    (`insomnia-certs/ca.crt`) get the CA certificate so they can check the consumer's server
-    certificate in step 18. Without it you'd need `curl -k`, which turns the check off.
-
-*② Startup — the stores become JSSE managers (steps 11–14).* Spring Boot reads the
-`spring.ssl.bundle` config ([section 12](#spring-ssl-wiring)) when each service starts.
-
-11. **Consumer KeyManager.** The keystore is opened with its password (`KEYSTORE_PASSWORD`,
-    default `changeit`) and becomes an `X509KeyManager`: the component that later answers
-    "which key and chain do I present?" A wrong password stops the service here, not on the first call.
-12. **Consumer TrustManager.** The truststore becomes an `X509TrustManager` whose only trust anchor
-    is the CA's public key. It answers "do I believe this peer's chain?" — used in step 27.
-13. **Producer KeyManager.** Same as 11, for the producer's key and chain.
-14. **Producer TrustManager + `client-auth: need`.** Tomcat gets the TrustManager and the setting
-    `server.ssl.client-auth: need`: a caller without a certificate the TrustManager accepts doesn't
-    complete the handshake at all (no HTTP response, not even a 401).
-
-*③ Consumer API — one-way TLS on `:9443` (steps 15–19).*
-
-15. **ClientHello.** curl or Insomnia opens a TLS connection to `https://localhost:9443` and offers
-    TLS versions, cipher suites and a key share.
-16. **The consumer picks its server identity.** Its KeyManager returns alias `service-consumer`:
-    the same key and certificate it later uses as a *client* towards the producer.
-17. **Certificate + CertificateVerify.** The consumer sends `[service-consumer, CA]` and signs the
-    handshake transcript with its private key. The signature covers this connection's random
-    values, so it can't be replayed on another connection.
-18. **The caller checks the server.** Chain → `ca.crt` (the CA's signature on the leaf is valid),
-    dates valid, SAN contains `localhost` (the host in the URL), CertificateVerify signature valid.
-    `:9443` sends **no** CertificateRequest: callers of the consumer prove themselves with an OAuth
-    token instead of a certificate.
-19. **The consumer API call.** Encrypted inside the TLS connection: `GET /api/v1/hello/himansu?lang=fr`
-    with `Authorization: Bearer <token>` (scope `hello.read`, `aud` service-consumer). The consumer
-    checks the token ([section 20](#oauth2)) and, to answer, calls the producer — steps 20–36.
-
-*④ mTLS handshake — consumer → producer on `:8443` (steps 20–33).* Feign's JDK `HttpClient` uses
-the consumer's SSL bundle. Wire-level details (key exchange, key schedule) are in
-[10.5](#the-mtls-handshake) and [10.6](#key-schedule).
-
-20. **ClientHello + key share.** The consumer offers TLS 1.3 / 1.2, suites and an ephemeral key share.
-21. **ServerHello + key share.** The producer picks TLS 1.3 and a suite and sends its own key share.
-    Both sides now compute the same shared secret, so everything from step 22 on is encrypted —
-    including both certificates, which an observer never sees in TLS 1.3.
-22. **The producer reads its truststore's CA names.** Because of `client-auth: need`, it must ask
-    for a client certificate; the acceptable issuers are the subjects in its truststore:
-    `CN=mTLS Demo Root CA`.
-23. **CertificateRequest.** "Send a certificate issued by one of these CAs." This message is what
-    makes the TLS *mutual*; on `:9443` (step 17) it never appears.
-24. **The producer picks its server identity.** KeyManager → alias `service-producer`.
-25. **Producer Certificate.** `[service-producer, CA]` — public data, proves nothing yet.
-26. **Producer CertificateVerify.** A signature over the transcript (all handshake messages so far)
-    with the producer's private key. Only the real producer can make it. The producer then sends its
-    `Finished` (an HMAC over the transcript); the diagram folds that into the last note of ④.
-27. **The consumer's TrustManager validates the producer's chain** ([7.4](#path-validation)):
-    the leaf's signature checks out with the CA's public key from the truststore; now is within
-    each certificate's validity; EKU includes `serverAuth`; and — hostname verification — the SAN
-    contains `localhost`, the host in `clients.producer.base-url`. Any failure → handshake aborted,
-    Feign throws, the consumer answers `502`.
-28. **Trusted.** The chain ends at `mtls-demo-ca`, a trust anchor. The consumer then checks the
-    CertificateVerify from step 26 with the public key *inside* the producer's certificate. Chain
-    valid + signature valid = "this peer is service-producer and holds its private key". A stolen
-    `service-producer.crt` alone fails here.
-29. **The consumer picks its client identity.** Its KeyManager looks for a key whose chain is issued
-    by one of the CAs from step 23 and finds alias `service-consumer`. If none matched, it would send
-    an empty certificate and the producer would end the handshake.
-30. **Consumer Certificate.** `[service-consumer, CA]`.
-31. **Consumer CertificateVerify.** A transcript signature with the consumer's private key — the
-    proof the producer asked for in step 23. Then the consumer's `Finished`.
-32. **The producer's TrustManager validates the consumer's chain.** Same CA signature and date
-    checks, EKU `clientAuth`. There is **no hostname check** for clients — a client has no URL to
-    match — which is why the CN allow-list in step 34 exists.
-33. **Trusted.** CertificateVerify checks out with the consumer's public key, so the peer holds the
-    `service-consumer` private key. Both `Finished` HMACs verified → no message was altered;
-    HKDF derives the application traffic keys. The handshake is done; HTTP follows.
-
-*⑤ Producer API — HTTP inside the mTLS connection (steps 34–36).*
-
-34. **The producer API call.** `GET /api/v1/greetings/himansu?lang=fr`, AES-GCM-encrypted, with the
-    consumer's own token (`Authorization: Bearer`, scope `greetings.read`, `aud` service-producer,
-    fetched from Keycloak's mTLS endpoint with client credentials, bound to the consumer's
-    certificate, and cached). In the producer the checks run in this order:
-    1. TLS already proved *who* the caller is (steps 32–33);
-    2. `ClientCertificateFilter` reads the CN of the verified leaf and checks it is in
-       `mtls.allowed-client-cns` — an unknown CN gets `403` even with a valid token;
-    3. Spring Security checks the token (signature by `kid`, `iss`, `aud`, `exp`), then that its
-       `cnf.x5t#S256` is the SHA-256 thumbprint of the certificate from steps 30–33 (RFC 8705,
-       [20.10](#oauth2-rfc8705)), then the scope;
-    4. the greeting template is read from PostgreSQL.
-35. **The producer answers `200`.** `callerCn` is the CN from the client certificate (proof of
-    step 30–33), `callerClientId` the `azp` of the consumer's token.
-36. **The consumer answers its caller `200`.** It wraps the producer's greeting in `upstream` and
-    adds its own `consumer` name and `callerClientId` (`insomnia-client`, from the token in step 19),
-    over the one-way TLS connection from steps 15–18. The mTLS connection to the producer stays open
-    in the HttpClient's connection pool, so the next call usually skips steps 20–33.
-
-**The APIs in the diagram**
+**The APIs**
 
 | Service | Endpoint | Transport | Client certificate | Access token | Returns |
 |---|---|---|---|---|---|
@@ -344,22 +180,10 @@ the module READMEs ([consumer](service-consumer/README.md#api), [producer](servi
 
 | File | Contains | Secret? | Read when | Answers |
 |---|---|---|---|---|
-| `ca.key` | CA private key | **yes** — never deployed, never committed | build time only (step ①) | — it *creates* trust by signing certificates |
+| `ca.key` | CA private key | **yes**: whoever has it can issue a certificate both services accept. Never deployed, never committed | build time only | — it *creates* trust by signing certificates |
 | `ca.crt` | CA certificate (public key + name) | no | packed into every truststore, given to curl / Insomnia | — |
-| `*-keystore.p12` | the service's **private key** + its certificate chain | **yes** — whoever has it *is* the service | startup → KeyManager; used in ③ and ④ | "Who am I?" → sends `Certificate`, signs `CertificateVerify` |
-| `truststore.p12` | only `ca.crt` | no, but tampering matters: an added CA is trusted | startup → TrustManager; used in ④ | "Do I believe the peer?" → path validation to `mtls-demo-ca` |
-
-Three things the diagram makes visible:
-
-- **The certificate is public; the private key is the proof.** Sending `Certificate` proves nothing
-  by itself. Only `CertificateVerify` — a signature over this handshake's transcript — shows the peer
-  holds the matching private key, so a copied certificate is useless on its own.
-- **The keystore speaks, the truststore judges.** Each side uses its own keystore to prove itself
-  and its own truststore to check the other. Both truststores hold the same `ca.crt`, so a single CA
-  makes both sides trust each other.
-- **The consumer's keystore has two jobs.** The same `service-consumer` identity is the server
-  certificate on `:9443` (step ③) and the client certificate towards the producer (step ④). Its
-  truststore is only used for the outbound call: `:9443` asks callers for no certificate.
+| `*-keystore.p12` | the service's **private key** + its certificate chain | **yes**: whoever has it *is* the service | startup | "Who am I?" |
+| `truststore.p12` | only `ca.crt` | no, but tampering matters: an added CA is trusted | startup | "Do I believe the peer?" |
 
 <a id="modules"></a>
 ## <span style="color:hsl(193,80%,58%)">2. 🧩 <a name="h-02-modules"><img src="images/icons/heading/README/02-modules.svg" height="36" align="middle" alt="Modules"></a></span>
@@ -419,7 +243,8 @@ flowchart TB
     KS --> K1["keycloak/tls: keycloak-keystore.p12<br/>keycloak/tls: truststore.p12"]
 ```
 
-All three scripts sign with the **same root CA**. Whichever service script runs first creates it;
+All three scripts sign with the **same root CA** (valid 10 years; the leaf certificates 825 days).
+Whichever service script runs first creates it;
 the others reuse it, and Keycloak's script never creates one. If the CA is ever recreated, run
 **all three** so every truststore contains the new CA.
 Scripts are excluded from the jars (`maven-jar-plugin`). The committed `.p12` files are demo
@@ -442,7 +267,7 @@ Things worth knowing before you run them:
   CN. The producer accepts both because it only checks the chain and the CN, and Keycloak
   authenticates both as `service-consumer` (it matches the subject DN). A token, though, is bound
   to the one certificate it was fetched with ([20.10](#oauth2-rfc8705)).
-- Both scripts write `certs/out/service-consumer.{crt,key}`, so the PEM pair there belongs to
+- Both service scripts write `certs/out/service-consumer.{crt,key}`, so the PEM pair there belongs to
   whichever script ran last. Either pair works for `curl`.
 - **`certs/out` exists only on your disk.** No committed store contains `ca.key`. If you delete
   `certs/out`, the next script run creates a new CA, so run **all three** scripts afterwards. The CA
@@ -930,7 +755,7 @@ So: **key → CSR → CA signs → certificate → keystore (key + certificate) 
 **Q: What are `certs/out/service-consumer.crt` and `service-consumer.key`?**
 
 **A:** The two halves of a `CN=service-consumer` identity as PEM text files: the certificate and its
-private key. Both `generate-certs.sh` scripts write them, so the copy in `certs/out` comes from
+private key. The scripts of both services write them, so the copy in `certs/out` comes from
 whichever ran last:
 
 - the consumer's script writes the identity in its main keystore,
@@ -976,8 +801,8 @@ service-consumer.key` and `openssl`. `certs/out/` is git-ignored, so `.key` and 
 committed.
 
 > If `certs/out` is empty when one service's script runs, that script creates a **new CA** and only
-> its own stores use it — the other service then no longer trusts it. Run the other service's
-> script too, and copy the new `ca.crt` to `insomnia-certs/`.
+> its own stores use it, so the other service and Keycloak no longer trust it. Run the other service's
+> script and `keycloak/generate-certs.sh` too, and copy the new `ca.crt` to `insomnia-certs/`.
 
 <a id="x509-certificate-anatomy"></a>
 ### <span style="color:hsl(300,70%,60%)">7.3 X.509 certificate anatomy</span>
@@ -1050,9 +875,9 @@ flowchart TB
 | **SAN** (`subjectAltName`) | The **client** (consumer's Feign → JDK HttpClient, `curl`) | "Is this cert valid for the host I dialled?" — `https://localhost:8443` must match `DNS:localhost` |
 | **CN** (Common Name) | Our **producer's** `ClientCertificateFilter` | "Which service is calling me?" — must be `service-consumer` |
 
-Modern TLS clients **ignore CN for hostname checks** (RFC 6125) — SAN is mandatory. Calling
-`https://127.0.0.1:8443` works because of `IP:127.0.0.1`; calling `https://myhost:8443` would
-fail until `DNS:myhost` is added to the SAN and the cert reissued.
+The hostname belongs in the SAN. Browsers and curl's OpenSSL look there first, and browsers ignore
+the CN completely. The JDK still falls back to the CN, but only when the certificate has **no** DNS
+name in its SAN, which is never the case here.
 
 #### Q&A — Does the certificate have a hostname?
 
@@ -1072,10 +897,11 @@ The generate scripts set these with `subjectAltName=DNS:${name},DNS:localhost,IP
 
 - **Clients check the SAN.** The consumer, curl and Insomnia each confirm that the host they called
   is listed in the producer's SAN. That's why both `https://localhost:8443` and
-  `https://127.0.0.1:8443` work. Calling `https://myhost:8443` fails with
-  `No name matching myhost found` until `myhost` is added to the SAN and the certificate is reissued.
-- **The CN isn't used as a hostname.** Modern clients ignore it for hostname checks. Here the CN only
-  identifies the caller: the producer's filter compares the client certificate's CN with its allow-list.
+  `https://127.0.0.1:8443` work. Calling `https://myhost:8443` from Java fails with
+  `No subject alternative DNS name matching myhost found` until `myhost` is added to the SAN and the
+  certificate is reissued.
+- **The CN isn't used as a hostname** in this project, because every service certificate has DNS names
+  in its SAN. Here the CN only identifies the caller: the producer's filter compares the client certificate's CN with its allow-list.
 - **The producer doesn't check hostnames on client certificates.** It checks the certificate chain
   (in the TLS handshake) and then the CN.
 - **The CA has no hostname**, because it only signs certificates and never serves a site.
@@ -1101,7 +927,7 @@ A stolen key stays usable until its cert expires unless it can be **revoked**.
 | **OCSP stapling** | Server attaches a fresh OCSP response in the handshake | No |
 | **Short-lived certs** | Certs valid for hours/days; no revocation needed | Recommended for production (cert-manager, SPIFFE) |
 
-In this demo, "revoking" a service = regenerate the CA (run both scripts) or remove the CN
+In this demo, "revoking" a service = regenerate the CA (run all three scripts) or remove the CN
 from `mtls.allowed-client-cns`.
 
 <a id="stores-and-formats"></a>
@@ -1305,17 +1131,12 @@ flowchart LR
 Every call in this project is HTTP inside TLS inside TCP inside IP. TLS protects only what it
 wraps: the layers below it still carry addresses, ports and sizes in the clear. This section
 follows one real mTLS call (`GET /api/v1/greetings/himansu?lang=fr` to the producer) down the
-client's stack and back up the server's. The numbers come from a live run: curl 8.18 (OpenSSL 3.5,
-the same TLS stack as Insomnia) against the producer on JDK 25, traced as in
-[14.1](#tls-handshake-trace).
+client's stack and back up the server's.
 
-> **Two things have changed since that run.** It predates OAuth, so the request carries no
-> `Authorization` header: today the producer answers it with `401`, and a bearer token adds about
-> 0.9 KB (an `insomnia-client` token is about 900 characters). The producer also ran on a JDK 25
-> update from before October 2026, so the key exchange is plain `x25519`. JDK 27, which this
-> project runs on now, and JDK 25.0.5 (the October 2026 update) and later negotiate the hybrid
-> `X25519MLKEM768`, which makes the ServerHello about 1.2 KB instead of 122 bytes. The other
-> numbers are from that run.
+The byte counts come from one traced run ([14.1](#tls-handshake-trace)): curl 8.18 with OpenSSL 3.5,
+the same TLS stack as Insomnia, against the producer on an early JDK 25. Two counts are larger today.
+A request now carries an access token (about 0.9 KB; without one the producer answers `401`), and
+JDK 27 adds a post-quantum key share to the ServerHello (about 1.2 KB instead of 122 bytes).
 
 <p align="center">
   <img src="docs/images/tcp-ip-model.png" width="720" alt="TCP/IP model infographic: application, transport, internet and network interface layers, each with its PDU (data, segment, packet, frame and bits), the devices that work at it, and example protocols">
@@ -1399,11 +1220,9 @@ What TLS changes, and what it doesn't:
 - **SNI goes out in clear.** The ClientHello's `server_name` extension names the host the client
   wants. Curl sends it for `localhost` but never for an IP address, so the `127.0.0.1` calls carry
   none. The producer has one certificate and ignores it (`no server name matchers` in the trace).
-- **The ClientHello is 1,564 bytes** mostly because OpenSSL 3.5 also sends a post-quantum hybrid
-  key share (`X25519MLKEM768`, group 4588). The JDK 25 update the producer ran on didn't support
-  it, so the producer picked `x25519`. JDK 27, which this project now runs on, does, and so does
-  JDK 25.0.5 and later: against either, the same handshake negotiates `X25519MLKEM768` (see
-  [10.4](#negotiated-parameters)).
+- **The ClientHello is 1,564 bytes** mostly because OpenSSL 3.5 also offers a post-quantum hybrid key
+  share (`X25519MLKEM768`). The producer of this run didn't know it and picked `x25519`; on JDK 27 it
+  picks the hybrid ([10.4](#negotiated-parameters)).
 - **After the ServerHello, records are disguised.** Every encrypted record says
   `application_data` and TLS 1.2 in its header; the real type is inside. That's why the trace
   shows the client's certificate as `READ: TLSv1.2 application_data, length = 2576`.
@@ -1684,34 +1503,32 @@ sequenceDiagram
     participant C as service-consumer<br/>(Feign → JDK HttpClient)
     participant P as service-producer<br/>(Tomcat, client-auth=need)
 
-    C->>P: ClientHello: versions [1.3,1.2], suites, supported_groups, key_share(ML-KEM-768 key + X25519 pub A), signature_algorithms, random
-    P->>C: ServerHello: TLS 1.3, TLS_AES_256_GCM_SHA384, key_share(ML-KEM-768 ciphertext + X25519 pub B), random
-    Note over C,P: hybrid shared secret (ML-KEM + ECDHE) → HKDF → handshake traffic keys<br/>🔒 everything below is encrypted
+    C->>P: ClientHello: TLS versions, cipher suites, my key share
+    P->>C: ServerHello: TLS 1.3, chosen suite, my key share
+    Note over C,P: both compute the same shared secret 🔒 everything below is encrypted
     P->>C: EncryptedExtensions
-    P->>C: CertificateRequest: acceptable CA = "mTLS Demo Root CA", sig algs
-    P->>C: Certificate: [service-producer leaf, CA]
-    P->>C: CertificateVerify: RSA-PSS-SHA256 signature over transcript hash
-    P->>C: Finished: HMAC over transcript
-    Note over C: TrustManager path validation (7.4)<br/>SAN "localhost" ✓ · verify signature with producer public key ✓<br/>verify Finished HMAC ✓
-    C->>P: Certificate: [service-consumer leaf, CA]
-    C->>P: CertificateVerify: RSA-PSS-SHA256 signature with consumer private key
-    C->>P: Finished: HMAC over transcript
-    Note over P: TrustManager path validation ✓<br/>signature proves consumer owns the key ✓<br/>verify Finished ✓
-    Note over C,P: HKDF → application traffic keys
-    C->>P: 🔒 GET /api/v1/greetings/himansu?lang=fr
-    Note over P: ClientCertificateFilter: CN=service-consumer ∈ allow-list ✓
-    P->>C: 🔒 200 {"message":"Bonjour, himansu !", "callerCn":"service-consumer", …}
+    P->>C: CertificateRequest: send one signed by "mTLS Demo Root CA"
+    P->>C: Certificate: service-producer + CA
+    P->>C: CertificateVerify: handshake so far, signed with the producer's private key
+    P->>C: Finished: checksum (HMAC) of the handshake
+    Note over C: certificate chains to my truststore ✓ SAN = localhost ✓<br/>signature fits the certificate ✓ Finished ✓
+    C->>P: Certificate: service-consumer + CA
+    C->>P: CertificateVerify: handshake so far, signed with the consumer's private key
+    C->>P: Finished: checksum (HMAC) of the handshake
+    Note over P: certificate chains to my truststore ✓<br/>signature fits the certificate ✓ Finished ✓
+    C->>P: 🔒 GET /api/v1/greetings/himansu?lang=fr + token
+    P->>C: 🔒 200 greeting
 ```
 
 | Step | Message | Why it matters |
 |---|---|---|
-| 1–2 | Hello messages + key shares | Agree on TLS 1.3 + suite; exchange ephemeral key shares (X25519MLKEM768 on JDK 27: X25519 plus post-quantum ML-KEM-768) |
+| 1–2 | Hello messages + key shares | Agree on TLS 1.3 and `TLS_AES_256_GCM_SHA384`; exchange ephemeral key shares (X25519MLKEM768 on JDK 27: X25519 plus post-quantum ML-KEM-768). HKDF turns the shared secret into the traffic keys ([10.6](#key-schedule)) |
 | 3 | EncryptedExtensions | First encrypted message — rest of handshake hidden from observers |
 | 4 | **CertificateRequest** | Sent only because `client-auth: need`; lists acceptable CA names from the producer truststore |
-| 5–6 | Server Certificate + **CertificateVerify** | Cert is public; the signature proves the producer holds the private key *for this specific handshake* |
+| 5–6 | Server Certificate + **CertificateVerify** | Cert is public; the signature proves the producer holds the private key *in this specific handshake*. The consumer checks the chain ([7.4](#path-validation)) and the host name ([7.5](#hostname-verification)) |
 | 7 | Server Finished | HMAC over all messages — detects any tampering with the handshake |
-| 8–10 | Client Certificate + CertificateVerify + Finished | The "mutual" in mTLS — same proof, other direction |
-| 11–12 | Application data | HTTP inside AES-256-GCM records |
+| 8–10 | Client Certificate + CertificateVerify + Finished | The "mutual" in mTLS — same proof, other direction. The producer checks no host name, because a client has none to match |
+| 11–12 | Application data | HTTP inside AES-256-GCM records. Only now can the producer check the CN and the token ([section 11](#authn-vs-authz)) |
 
 <a id="key-schedule"></a>
 ### <span style="color:hsl(260,60%,65%)">10.6 TLS 1.3 key schedule</span>
@@ -1731,12 +1548,15 @@ flowchart TB
     SHTS --> KH
     CATS --> KA["key + iv → AES-256-GCM for HTTP records"]
     SATS --> KA
-    TH["transcript hash (SHA-384)<br/>of all handshake messages"] -.-> CHTS
-    TH -.-> CATS
+    TH1["transcript hash (SHA-384)<br/>ClientHello … ServerHello"] -.-> CHTS
+    TH1 -.-> SHTS
+    TH2["transcript hash (SHA-384)<br/>ClientHello … server Finished"] -.-> CATS
+    TH2 -.-> SATS
 ```
 
-Every secret is mixed with the **transcript hash**, so keys are bound to the exact handshake
-that produced them — altering any message changes all keys.
+Every traffic secret is mixed with a **transcript hash**, the hash of all messages so far. The keys are
+therefore bound to the exact handshake that produced them: if a message is altered on the way, the two
+sides derive different keys and the handshake fails.
 
 <a id="tls-alerts"></a>
 ### <span style="color:hsl(0,70%,60%)">10.7 TLS alerts and what they mean</span>
@@ -1746,7 +1566,7 @@ that produced them — altering any message changes all keys.
 | Client sends no cert to producer | TLS 1.3: `certificate_required` (116) · TLS 1.2: `bad_certificate` (42) | `curl: (56) … tlsv13 alert certificate required` · Java [`SSLHandshakeException`][SSLHandshakeException] → consumer `502` |
 | Client cert not signed by the demo CA (e.g. self-signed rogue) | `certificate_unknown` (46), JSSE's alert for any PKIX failure | `curl: (56) … alert certificate unknown` |
 | Consumer truststore lacks producer's CA | consumer aborts with `certificate_unknown` (46) | `(certificate_unknown) PKIX path building failed … unable to find valid certification path to requested target` → `502` |
-| Host not in SAN | client aborts | `No subject alternative names matching IP address …` / `No name matching … found` |
+| Host not in SAN | client aborts | `No subject alternative DNS name matching … found` / `No subject alternative names matching IP address …` |
 | Expired cert | `certificate_expired` (45) | [`CertificateExpiredException`][CertificateExpiredException] |
 | TLS 1.1 offered | `protocol_version` (70) | `tlsv1 alert protocol version` |
 | Tampered record | `bad_record_mac` (20) | connection reset |
@@ -1756,43 +1576,27 @@ that produced them — altering any message changes all keys.
 ## <span style="color:hsl(120,60%,45%)">11. 🧷 <a name="h-11-authentication-vs-authorization"><img src="images/icons/heading/README/11-authentication-vs-authorization.svg" height="36" align="middle" alt="Authentication vs authorization"></a></span>
 
 mTLS answers **"who are you?"** (authentication). It does **not** answer **"may you do this?"**
-(authorization). Any cert signed by the CA passes TLS, so the producer adds two more gates: a CN
-allow-list and an OAuth 2.0 token.
+(authorization). Any certificate signed by the CA passes TLS, so the producer adds more gates behind
+it. A request has to pass all four, in this order:
 
 ```mermaid
-sequenceDiagram
-    participant X as Caller
-    participant T as Tomcat TLS (L4)
-    participant F as ClientCertificateFilter (L7)
-    participant S as Spring Security (L7, token)
-    participant G as GreetingController
-
-    alt no cert / untrusted CA / expired
-        X->>T: handshake
-        T-->>X: ❌ TLS alert — connection closed, no HTTP
-    else trusted cert, CN = service-unknown
-        X->>T: handshake ✓
-        T->>F: request + X509Certificate[]
-        F-->>X: ❌ 403 Forbidden
-    else CN = service-consumer, token missing, invalid or without the scope
-        X->>T: handshake ✓
-        T->>F: request + X509Certificate[]
-        F->>S: ✓ CN allow-listed
-        S-->>X: ❌ 401 (token missing or invalid) or 403 (scope greetings.read missing)
-    else CN = service-consumer, valid token with scope greetings.read
-        X->>T: handshake ✓
-        T->>F: request + X509Certificate[]
-        F->>S: ✓ attribute mtls.client.cn = service-consumer
-        S->>G: ✓ token valid, scope greetings.read
-        G-->>X: ✅ 200 greeting from DB
-    end
+flowchart LR
+    R(["caller"]) --> T{"1. TLS: certificate<br/>from the demo CA?"}
+    T -- "yes" --> F{"2. Filter: CN on<br/>the allow-list?"}
+    F -- "yes" --> K{"3. Token: valid and bound<br/>to this certificate?"}
+    K -- "yes" --> S{"4. Scope:<br/>greetings.read?"}
+    S -- "yes" --> OK(["✅ 200"])
+    T -- "no" --> X1["TLS alert,<br/>no HTTP response"]
+    F -- "no" --> X2["403"]
+    K -- "no" --> X3["401"]
+    S -- "no" --> X4["403"]
 ```
 
 | Layer | Mechanism | Config | Failure |
 |---|---|---|---|
 | Authentication (TLS) | Path validation against truststore | `server.ssl.client-auth: need`, truststore | Handshake alert |
 | Authorization (HTTP) | CN extracted via [`LdapName`][LdapName] from `jakarta.servlet.request.X509Certificate` | `mtls.allowed-client-cns` | `403` |
-| Authentication + authorization (OAuth 2.0) | Keycloak JWT: signature by `kid`, `iss`, `exp`, `aud`; then scope `greetings.read` | `spring.security.oauth2.resourceserver.jwt.*`, `SecurityConfig` | `401` / `403` |
+| Authentication + authorization (OAuth 2.0) | Keycloak JWT: signature by `kid`, `iss`, `exp`, `aud`, binding to the client certificate; then scope `greetings.read` | `spring.security.oauth2.resourceserver.jwt.*`, `SecurityConfig` | `401` / `403` |
 
 The certificate says which machine connected; the token says which OAuth client is calling and
 what it may do. [Section 20](#oauth2) walks through the token side.
@@ -1814,31 +1618,17 @@ flowchart TB
     TMF --> CTX
     SB --> OPT["options.enabled-protocols<br/>TLSv1.3, TLSv1.2"]
     CTX --> TOM["Tomcat connector :8443 / :9443<br/>server.ssl.bundle + client-auth"]
-    CTX --> HC["JDK HttpClient via JdkHttpClientBuilder<br/>+ HttpClientSettings.ofSslBundle()<br/>→ Feign Http2Client (consumer → producer)"]
+    CTX --> HC["consumer's outbound JDK HttpClients<br/>HttpClientSettings.ofSslBundle()<br/>Feign → producer · token client → Keycloak"]
     OPT --> TOM
     OPT --> HC
 ```
 
-Startup of `service-consumer`, which uses the bundle on both sides:
-
-```mermaid
-sequenceDiagram
-    participant Boot as Spring Boot startup (consumer)
-    participant Reg as SslBundles
-    participant Tom as Tomcat
-    participant FC as ProducerFeignConfiguration<br/>(Feign context of ProducerClient)
-    Boot->>Reg: bind spring.ssl.bundle.jks.* → load PKCS12 stores (password → PBKDF2 → decrypt)
-    Boot->>Tom: server.ssl.bundle=service-consumer → SSLContext (client-auth none)
-    Tom->>Tom: listen https :9443
-    Boot->>FC: @EnableFeignClients → build the ProducerClient proxy
-    FC->>Reg: getBundle("service-consumer")
-    FC->>FC: HttpClientSettings.ofSslBundle(bundle).withConnectTimeout(5s)
-    FC->>FC: JdkHttpClientBuilder.build(settings) → JDK HttpClient with SSLContext → Feign Http2Client
-```
-
-`service-producer` starts the same way with bundle `service-producer`, `client-auth=need` and port
-`:8443`. It creates no Feign client. Spring Cloud OpenFeign itself has no SSL-bundle support, so the
-consumer supplies its own [`feign.Client`][Client] ([consumer README](service-consumer/README.md#how-the-consumer-does-mutual-tls)).
+`service-consumer` uses its bundle three times: for Tomcat on `:9443`, for the Feign client that calls
+the producer, and for the client that fetches tokens from Keycloak. `service-producer` uses its bundle
+only for Tomcat, with `client-auth: need`. Spring Cloud OpenFeign itself has no SSL-bundle support, so
+the consumer supplies its own [`feign.Client`][Client]
+([consumer README](service-consumer/README.md#how-the-consumer-does-mutual-tls)). When exactly the
+files are read is in the consumer's [12.4](service-consumer/README.md#qa-stores-at-startup).
 
 | Config | Effect |
 |---|---|
@@ -1918,23 +1708,9 @@ flowchart LR
     end
 ```
 
-```mermaid
-sequenceDiagram
-    participant Boot as Spring Boot
-    participant J as Jasypt BeanFactoryPostProcessor
-    participant Env as Environment
-    participant DS as DataSourceProperties / HikariCP
-    Boot->>J: before any bean is created
-    J->>Env: wrap every PropertySource (EncryptablePropertySourceWrapper)
-    DS->>Env: getProperty("spring.datasource.password")
-    Env->>Env: detector: starts with "ENC(" ends with ")"?
-    Env->>Env: StringEncryptor.decrypt(payload)
-    Env-->>DS: "mtls_s3cret" (memory only, cached)
-    DS->>DS: open JDBC pool → Flyway → app ready
-```
-
-Full details — ciphertext byte layout, salt vs IV, encrypt/decrypt CLI, rotation and
-troubleshooting — are in the [producer README](service-producer/README.md#encrypted-db-password).
+The [producer README](service-producer/README.md#encrypted-db-password) has the details: how Jasypt
+hooks into Spring's `Environment`, the byte layout, salt vs IV, rotation, and the commands to
+[encrypt and decrypt a value](service-producer/README.md#encrypt-decrypt-a-value) yourself.
 If `JASYPT_ENCRYPTOR_PASSWORD` is unset **or** wrong, startup aborts with the same
 `Failed to bind properties under 'spring.datasource.password'` error; see
 [troubleshooting](service-producer/README.md#jasypt-troubleshooting).
@@ -1948,15 +1724,8 @@ If `JASYPT_ENCRYPTOR_PASSWORD` is unset **or** wrong, startup aborts with the sa
 ### <span style="color:hsl(20,80%,58%)">13.1 Is Jasypt symmetric? — Jasypt vs mTLS</span>
 
 **Yes.** Jasypt's two-way mode is password-based encryption (PBE): the same master password
-encrypts and decrypts. In this project:
-
-1. A random 16-byte salt and PBKDF2-HMAC-SHA512 (1000 rounds) turn the master password into a
-   256-bit AES key.
-2. AES-256-CBC with a random 16-byte IV encrypts the DB password.
-3. What's stored is `ENC(Base64(salt ‖ IV ‖ ciphertext))`.
-
-Anyone with the master password can decrypt it, which is why it lives in an environment variable
-and not in git.
+encrypts and decrypts. Anyone who has it can read the DB password, which is why it lives in an
+environment variable and not in git.
 
 Jasypt also has a one-way mode for hashing passwords. That isn't encryption at all, because it
 can't be reversed.
@@ -1968,27 +1737,6 @@ Compared with the mTLS part of this project:
 | Keys | One shared secret (the master password) | A key pair per service: private key kept secret, public key in the certificate |
 | Crypto | Symmetric only (AES-256-CBC) | Asymmetric (RSA, ECDHE) to prove identity and agree a key, then symmetric (AES-256-GCM) for the data |
 | Who can decrypt | Anyone holding the master password | Only the two ends of that connection |
-
-<a id="jasypt-decrypt-locally"></a>
-### <span style="color:hsl(80,80%,50%)">13.2 Decrypt a value locally</span>
-
-```bash
-java -cp ~/.m2/repository/org/jasypt/jasypt/1.9.3/jasypt-1.9.3.jar \
-  org.jasypt.intf.cli.JasyptPBEStringDecryptionCLI \
-  input='NO0tYiQShpiblv/VUfihJX9MT1/xeEAuV5taQv2avcJV+qFzwnjquEvz7qIJYZYC' \
-  password=mtls-demo-master-key algorithm=PBEWITHHMACSHA512ANDAES_256 \
-  ivGeneratorClassName=org.jasypt.iv.RandomIvGenerator keyObtentionIterations=1000
-# ----OUTPUT----
-# mtls_s3cret
-```
-
-- Pass only the text inside `ENC(` … `)`.
-- Algorithm, IV generator and iterations must match the ones used to encrypt (`jasypt.encryptor.*`
-  in the producer's `application.yml`). Any mismatch fails with [`EncryptionOperationNotPossibleException`][EncryptionOperationNotPossibleException].
-- The online Jasypt tools we tried (javainuse, rundevelrun, 8gwifi) can't decrypt this format:
-  they assume a different algorithm or don't read the random IV from the value. Decrypt locally,
-  and never paste a real master key into a website.
-- To encrypt a new value, see the [producer README](service-producer/README.md#encrypt-decrypt-a-value).
 
 <a id="inspecting-the-material"></a>
 ## <span style="color:hsl(193,80%,58%)">14. 🔍 <a name="h-14-inspecting-and-debugging"><img src="images/icons/heading/README/14-inspecting-and-debugging.svg" height="36" align="middle" alt="Inspecting and debugging"></a></span>
@@ -2423,19 +2171,23 @@ sequenceDiagram
     participant C as service-consumer :9443
     participant P as service-producer :8443
 
-    I->>K: POST /token grant_type=client_credentials (insomnia-client)
+    I->>K: POST :8180 /token: insomnia-client + its secret
     K-->>I: access_token: scope hello.read, aud service-consumer
     I->>C: GET /api/v1/hello/himansu · Authorization: Bearer …
-    C->>K: JWKS (first time only, then cached)
+    C->>K: GET JWKS (public keys, then cached)
     Note over C: key = JWKS[kid] → signature, iss, exp, aud, scope hello.read
-    C->>K: POST :8543/token over mTLS, grant_type=client_credentials (service-consumer by its certificate, scope greetings.read)
-    K-->>C: access_token: aud service-producer, cnf.x5t#35;S256 = thumbprint of that certificate (cached until ~1 min before expiry)
-    C->>P: mTLS handshake · client cert CN=service-consumer
+    C->>K: POST :8543 /token over mTLS: service-consumer, scope greetings.read, no secret
+    K-->>C: access_token: aud service-producer, bound to the consumer's certificate
+    C->>P: mTLS handshake with the same certificate
     C->>P: GET /api/v1/greetings/himansu · Authorization: Bearer …
-    Note over P: 1. ClientCertificateFilter: CN allow-listed?<br/>2. KidJwtDecoder: token valid? 3. bound to this certificate?<br/>4. scope greetings.read?
+    Note over P: the six checks in the table below
     P-->>C: 200 {callerCn: service-consumer, callerClientId: service-consumer}
     C-->>I: 200 {callerClientId: insomnia-client, upstream: {…}}
 ```
+
+Both services check tokens with Keycloak's public keys (JWKS), downloaded on the first token and then
+cached. The consumer also keeps its own token until about a minute before it expires, so most calls
+skip both trips to Keycloak.
 
 The producer checks, in this order:
 
@@ -2450,9 +2202,9 @@ The producer checks, in this order:
 
 The response names both identities: `callerCn` from the certificate, `callerClientId` from the
 token's `azp`. RFC 8705 ties them together: the token carries the thumbprint of the certificate it
-was issued to, and the producer accepts it only on a connection made with that certificate. So
-Insomnia can't pair the consumer's certificate with its own `greetingsToken` any more: fetched with
-a secret, that token isn't bound, and the producer answers `401` ([20.10](#oauth2-rfc8705)).
+was issued to, and the producer accepts it only on a connection made with that certificate. Insomnia's
+own `greetingsToken`, fetched with a secret, isn't bound to any certificate, so the producer answers
+`401` ([20.10](#oauth2-rfc8705)).
 
 <a id="oauth2-keycloak"></a>
 ### <span style="color:hsl(80,80%,50%)">20.2 Keycloak in docker compose</span>
@@ -2588,7 +2340,9 @@ with Boot's Jackson 3.
 JwtDecoder jwtDecoder(
         @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuer,
         @Value("${spring.security.oauth2.resourceserver.jwt.audiences}") List<String> audiences) {
-    return KidJwtDecoder.forIssuer(issuer, audiences);
+    KidJwtDecoder decoder = KidJwtDecoder.forIssuer(issuer, audiences);
+    decoder.setJwtValidator(CertificateBoundTokenValidator.forCurrentRequest(true));  // RFC 8705, 20.10; consumer: false
+    return decoder;
 }
 ```
 
@@ -2606,7 +2360,7 @@ flowchart TD
     D -->|no kid| X1["401"]
     D --> J["IssuerJwkProvider.get(kid)"]
     J -. "first call" .-> W["GET {issuer}/.well-known/openid-configuration → jwks_uri"]
-    J -. "kid not cached" .-> N["GET jwks_uri — at most 10 per minute"]
+    J -. "kid not cached" .-> N["GET jwks_uri — 10 at once, then one every 6 s"]
     J -->|unknown kid · use=enc| X2["401"]
     J --> A["alg → Algorithm: RS256/384/512 or ES256/384/512 only,<br/>matching the key type and the JWK's alg"]
     A -->|none · HS256 · mismatch| X3["401"]
@@ -2614,20 +2368,23 @@ flowchart TD
     V -->|fails| X4["401"]
     V --> U{"aud contains<br/>this service?"}
     U -->|no| X5["401 The aud claim is not valid"]
-    U -->|yes| S["Spring Jwt · scope → SCOPE_greetings.read"]
+    U -->|yes| B{"producer: cnf.x5t#35;S256 =<br/>client certificate?"}
+    B -->|no| X6["401"]
+    B -->|yes| S["Spring Jwt · scope → SCOPE_greetings.read"]
     S --> Z["hasAuthority(...) → 200 or 403"]
 ```
 
 | Concern | How it is handled |
 |---|---|
 | Key rotation | Keycloak adds a key with a new `kid`. The first token signed with it misses the cache, and jwks-rsa downloads the JWKS again |
-| Made-up `kid`s | Each cache miss costs a download, so jwks-rsa's bucket allows 10 per minute. After that, unknown `kid`s fail fast without contacting Keycloak (`unknownKidsDoNotHammerTheJwksEndpoint` lowers the limit to 3 a minute: 30 forged `kid`s cause at most 4 downloads) |
+| Key removed | Every 10 hours the decoder drops all keys and reads discovery and the JWKS again. A key Keycloak has removed, for example a leaked one, is refused from then on, or at once after a restart |
+| Made-up `kid`s | Each cache miss costs a download, so jwks-rsa's token bucket allows 10 at once and refills by one every 6 seconds. With the bucket empty, every `kid` not in the cache fails fast without contacting Keycloak, a real new key included, until the next refill |
 | Algorithm confusion | The algorithm is picked from the **key**, not just the header. `alg: none` and an HS256 token "signed" with the RSA public key are refused before any verification |
 | Encryption key | Keycloak's `use: enc` key (RSA-OAEP) is never accepted for signatures |
-| Keycloak down | Downloading discovery or the JWKS fails with a plain `JwtException`, not `BadJwtException`. Spring answers `500`: a server problem, not a bad token. Keys already cached keep working |
+| Keycloak down | Downloading discovery or the JWKS fails with a plain `JwtException`, not `BadJwtException`. Spring answers `500`: a server problem, not a bad token. Keys already cached keep working until the 10 hours are up; after that, valid tokens get `500` too until Keycloak is back. A Keycloak that accepts the connection but never answers counts as down after 5 seconds |
 | Startup | Nothing is downloaded until the first token arrives, so both services start without Keycloak |
 
-`oauth-jwt` has its own unit tests (`KidJwtDecoderTest`, 15 cases, no Docker) against `FakeIssuer`:
+`oauth-jwt` has its own unit tests (`KidJwtDecoderTest`, no Docker) against `FakeIssuer`:
 a JDK `HttpServer` serving a discovery document and a JWKS, which signs Keycloak-shaped tokens.
 `FakeIssuer` ships as a test-jar, and the producer's `MtlsIntegrationTest` uses it too, so the real
 decoder looks up each `kid` over HTTP there as well.
@@ -2656,7 +2413,7 @@ right, but the signature no longer matches the changed bytes → `401`.
 | `alg: none`, no signature | skip the signature | not accepted |
 | `jku` / `x5u` / `jwk` header pointing to the attacker's key | "verify me with this key instead" | ignored: keys only come from the configured issuer's JWKS |
 | `kid` of Keycloak's encryption key (`use: enc`) | use a real key meant for something else | rejected, not a signing key |
-| Thousands of made-up `kid`s | make the service hammer Keycloak | unknown `kid` → `401`; refetches capped at 10 a minute |
+| Thousands of made-up `kid`s | make the service hammer Keycloak | unknown `kid` → `401`; downloads capped at about 10 a minute |
 
 `KidJwtDecoderTest.publishedKidWithWrongPrivateKeyFailsSignatureCheck` is exactly this case.
 
@@ -2701,15 +2458,8 @@ Result against the running Keycloak: the real token gives `Verified OK`; with `s
 the payload, `bad signature`; re-signed with another RSA key under the same `kid`,
 `padding check failed`.
 
-"Offline" in this project means:
-
-1. **Once:** on the first token the producer reads `.well-known/openid-configuration`, then the
-   JWKS (public keys only), and caches each key by `kid` for 10 hours.
-2. **Every request:** all local, no call to Keycloak — `kid` and `alg` from the header, cached key,
-   `alg` must fit the key type, signature, then `iss`, `exp` / `nbf` (± 60 s), `aud`; Spring
-   Security then checks the scope (`403` if missing).
-3. **Only for an unknown `kid`** (Keycloak rotated keys) is the JWKS downloaded again, at most
-   10 times a minute.
+"Offline" means that Keycloak is not asked about each token: the producer downloads the public keys on the
+first token, keeps them for up to 10 hours, and goes back earlier only for a `kid` it doesn't know.
 
 **Introspection** is the online alternative: POST every token to `/token/introspect` and get
 `{"active": true}`. One network call per request and Keycloak must be up, but it notices a token
@@ -2738,14 +2488,9 @@ service **receives** the token:
 The consumer validates inbound tokens but just forwards its own outbound token; the producer
 validates that one.
 
-The `kid` is a lookup hint, not a security check. It exists because the JWKS holds several keys —
-Keycloak publishes an `RS256` / `use: sig` key and an `RSA-OAEP` / `use: enc` key, and during
-rotation old and new signing keys side by side. The full check:
-
-1. `kid` present and found in the JWKS (unknown → refetch; still unknown → `401`).
-2. That key has `use: sig` and its type fits `alg`.
-3. The signature verifies with that public key — **this is what decides**.
-4. `iss`, `exp`, `aud`; then the scope (`403`).
+The `kid` is a lookup hint, not a security check: the signature decides. It exists because the JWKS
+holds several keys. Keycloak publishes one for signatures (`RS256`, `use: sig`) and one for encryption
+(`RSA-OAEP`, `use: enc`), and during rotation the old and new signing keys side by side.
 
 <a id="oauth2-status-codes"></a>
 ### <span style="color:hsl(30,80%,55%)">20.7 Status codes — 401 vs 403</span>
@@ -2832,7 +2577,7 @@ already has. `service-consumer` uses both of its parts:
 
 | RFC 8705 | What it means | Here |
 |---|---|---|
-| §2 mutual-TLS client authentication | The client proves who it is to the token endpoint with its certificate in the TLS handshake, instead of a secret. `tls_client_auth` (§2.1): a CA-issued certificate whose subject is registered for the client. `self_signed_tls_client_auth` (§2.2): a registered self-signed certificate | `tls_client_auth` on Keycloak's HTTPS port `8543`. The Keycloak client is `client-x509` with subject `O=com.org,CN=service-consumer`, issued by the demo CA. `service-consumer` has no secret any more |
+| §2 mutual-TLS client authentication | The client proves who it is to the token endpoint with its certificate in the TLS handshake, instead of a secret. `tls_client_auth` (§2.1): a CA-issued certificate whose subject is registered for the client. `self_signed_tls_client_auth` (§2.2): a registered self-signed certificate | `tls_client_auth` on Keycloak's HTTPS port `8543`. The Keycloak client is `client-x509` with subject `O=com.org,CN=service-consumer`, issued by the demo CA. `service-consumer` has no secret |
 | §3 certificate-bound access tokens | The authorization server writes the SHA-256 thumbprint of that certificate into the token, `"cnf": {"x5t#S256": "…"}`. A resource server accepts the token only on a mutual-TLS connection made with the same certificate | Keycloak binds every `service-consumer` token (`tls.client.certificate.bound.access.tokens`). The producer accepts **only** bound tokens and compares the thumbprint with its handshake certificate |
 
 ![RFC 8705 in learning-mtls: service-consumer logs in to Keycloak's mTLS token endpoint with its certificate, gets a token bound to it, and calls service-producer with the same certificate; a copied token sent with another certificate gets 401](docs/images/rfc8705-sequence.png)
@@ -2850,13 +2595,13 @@ run [`docs/diagrams/render.sh`](docs/diagrams/render.sh): mermaid-cli through `n
 | 7 | `200`, `callerCn` and `callerClientId` both `service-consumer` |
 | 8–10 | Someone with a copy of the token and another trusted certificate, even one with `CN=service-consumer`, passes TLS and the CN check, and gets `401`: the thumbprints differ |
 
-**What changed, file by file**
+**Where each part lives**
 
-| Where | Change |
+| Where | What it does |
 |---|---|
-| [`docker-compose.yml`](docker-compose.yml) | Second Keycloak listener: host `8543` → HTTPS `8443`, `KC_HTTPS_CLIENT_AUTH=request`, keystore and truststore from `keycloak/tls`, management port kept on HTTP ([20.2](#oauth2-keycloak)) |
+| [`docker-compose.yml`](docker-compose.yml) | Keycloak's HTTPS listener: host `8543` → HTTPS `8443`, `KC_HTTPS_CLIENT_AUTH=request`, keystore and truststore from `keycloak/tls`, management port on HTTP ([20.2](#oauth2-keycloak)) |
 | [`keycloak/generate-certs.sh`](keycloak/generate-certs.sh) | Issues Keycloak's server certificate from the demo CA (SAN `localhost`, `keycloak`) and writes the truststore that checks client certificates ([section 4](#certificates)) |
-| [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) | `service-consumer`: `client-x509` authenticator, subject and issuer DN, certificate-bound tokens on, secret removed |
+| [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) | `service-consumer`: `client-x509` authenticator, subject and issuer DN, certificate-bound tokens on, no secret |
 | `service-consumer`: [`application.yml`](service-consumer/src/main/resources/application.yml) | `client-authentication-method: tls_client_auth`, no `client-secret`, `token-uri: ${oauth.mtls-token-uri}` (`OAUTH_MTLS_TOKEN_URI`) |
 | `service-consumer`: `ProducerClientConfig` | Token client on a `RestClient` built from the Feign client's SSL bundle ([20.5](#oauth2-client)) |
 | `service-consumer`: `SecurityConfig` | Inbound: a bound token must match the caller's certificate. `:9443` asks for none, so bound tokens are refused there and plain ones pass |
@@ -2961,7 +2706,8 @@ Tests: `CertificateBoundTokenValidatorTest` and `KidJwtDecoderTest` in `oauth-jw
 `MtlsIntegrationTest`, `unboundBearerTokenIsUnauthorized`, `tokenBoundToAnotherCertificateIsUnauthorized`
 and `protectedResourceMetadataAdvertisesCertificateBoundTokens` (`FakeIssuer#boundToken` signs tokens
 bound to the test client's certificate); in the consumer, `MtlsTokenRequestTest` runs the token request
-against a fake mTLS token endpoint and checks the certificate, `client_id`, and that no secret is sent.
+and the Feign call against a fake mTLS server and checks that both present the same certificate, that
+the token request carries no secret, and that the Feign call carries the token.
 
 <!-- Library classes mentioned above, linked to their source at the versions this project builds with. -->
 
@@ -2977,7 +2723,6 @@ against a fake mTLS token endpoint and checks the certificate, `client_id`, and 
 
 [CertificateExpiredException]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/java/security/cert/CertificateExpiredException.java
 [Client]: https://github.com/OpenFeign/feign/blob/13.6.1/core/src/main/java/feign/Client.java
-[EncryptionOperationNotPossibleException]: https://github.com/jasypt/jasypt/blob/jasypt-1.9.3/jasypt/src/main/java/org/jasypt/exceptions/EncryptionOperationNotPossibleException.java
 [FeignClient]: https://github.com/spring-cloud/spring-cloud-openfeign/blob/v5.0.4/spring-cloud-openfeign-core/src/main/java/org/springframework/cloud/openfeign/FeignClient.java
 [Http11Processor]: https://github.com/apache/tomcat/blob/11.0.27/java/org/apache/coyote/http11/Http11Processor.java
 [HttpClient]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.net.http/share/classes/java/net/http/HttpClient.java

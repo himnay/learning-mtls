@@ -37,9 +37,14 @@ public class ClientCertificateFilter extends OncePerRequestFilter {
 
     private final MtlsProperties properties;
 
+    /**
+     * Health probes need no allow-listed CN. The servlet path is the path Tomcat routes by, already decoded and
+     * normalized. The raw request URI is not: {@code /actuator/health/../../api/v1/…} starts with the health path too.
+     */
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return request.getRequestURI().startsWith("/actuator/health");
+        String path = request.getServletPath();
+        return path.equals("/actuator/health") || path.startsWith("/actuator/health/");
     }
 
     @Override

@@ -36,7 +36,6 @@ import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.JwtValidationException;
-import org.springframework.web.client.RestClient;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -74,7 +73,14 @@ public class KidJwtDecoder implements JwtDecoder {
     private final JsonMapper json = JsonMapper.builder().build();
     private OAuth2TokenValidator<Jwt> jwtValidator = jwt -> OAuth2TokenValidatorResult.success();
 
+    /**
+     * @param audiences names this API goes by; a token is accepted only if its {@code aud} holds one of them.
+     *                  At least one is required: without it, tokens issued for any other API would pass
+     */
     public KidJwtDecoder(String issuer, Collection<String> audiences, JwkProvider keys, Duration clockSkew, Clock clock) {
+        if (audiences.isEmpty()) {
+            throw new IllegalArgumentException("At least one audience is required");
+        }
         this.issuer = issuer;
         this.audiences = Set.copyOf(audiences);
         this.keys = keys;
@@ -82,9 +88,12 @@ public class KidJwtDecoder implements JwtDecoder {
         this.clock = clock;
     }
 
-    /** Keycloak-style setup: keys via the issuer's discovery document, cached 10 h, ≤ 10 JWKS downloads/min, 60 s skew. */
+    /**
+     * Keycloak-style setup: keys via the issuer's discovery document, cached 10 h, 10 JWKS downloads at once
+     * and then one every 6 s, 5 s timeouts, 60 s clock skew.
+     */
     public static KidJwtDecoder forIssuer(String issuer, Collection<String> audiences) {
-        IssuerJwkProvider keys = new IssuerJwkProvider(issuer, RestClient.create(), 10, Duration.ofHours(10), 10);
+        IssuerJwkProvider keys = new IssuerJwkProvider(issuer, 10, Duration.ofHours(10), 10, Duration.ofSeconds(5));
         return new KidJwtDecoder(issuer, audiences, keys, Duration.ofSeconds(60), Clock.systemUTC());
     }
 
@@ -128,7 +137,7 @@ public class KidJwtDecoder implements JwtDecoder {
         }
 
         List<String> aud = verified.getAudience();
-        if (!audiences.isEmpty() && (aud == null || Collections.disjoint(aud, audiences))) {
+        if (aud == null || Collections.disjoint(aud, audiences)) {
             throw new BadJwtException("The aud claim is not valid");
         }
 

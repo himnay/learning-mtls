@@ -74,21 +74,20 @@ sequenceDiagram
     participant F as ClientCertificateFilter
     participant S as Spring Security
     participant G as GreetingController
-    participant DB as PostgreSQL
 
-    C->>T: ClientHello
-    T-->>C: ServerHello + CertificateRequest + service-producer cert + CertificateVerify
-    C->>T: service-consumer cert + CertificateVerify
-    Note over T: chain → truststore?<br/>no → handshake aborted
-    T->>F: HTTP request + X509Certificate[]
-    Note over F: CN ∈ allowed-client-cns?<br/>no → 403
-    F->>S: request + Authorization: Bearer token
-    Note over S: signature by kid, iss, aud, exp?<br/>cnf.x5t#35;S256 = thumbprint of the client cert?<br/>no → 401 · scope greetings.read? no → 403
-    S->>G: GET /api/v1/greetings/{name}?lang=fr
-    G->>DB: SELECT … FROM greeting_template WHERE language_code = 'fr'
-    DB-->>G: 'Bonjour, %s !'
-    G-->>C: 200 {message, language, servedBy, callerCn, callerClientId, timestamp}
+    C->>T: TLS handshake with its client certificate
+    Note over T: signed by the demo CA? no → handshake aborted
+    C->>T: GET /api/v1/greetings/himansu?lang=fr + token
+    T->>F: decrypted request + client certificate
+    Note over F: CN on the allow-list? no → 403
+    F->>S: request
+    Note over S: token valid and bound to this certificate? no → 401<br/>scope greetings.read? no → 403
+    S->>G: request
+    Note over G: read the 'fr' template from PostgreSQL
+    G-->>C: 200 greeting
 ```
+
+The handshake itself, message by message, is in the [root README, 10.5](../README.md#the-mtls-handshake).
 
 <a id="features-used"></a>
 ## <span style="color:hsl(193,80%,58%)">3. ✨ <a name="h-03-features-used"><img src="images/icons/heading/README/03-features-used.svg" height="36" align="middle" alt="Features used"></a></span>
@@ -115,17 +114,8 @@ sequenceDiagram
 
 ### <span style="color:hsl(20,80%,58%)">4.1 Key material</span>
 
-**X.509** is the ITU-T standard that defines the format of a public-key certificate — a
-data structure that binds a public key to an identity (the *subject*), signed by an
-*issuer* (a CA), valid for a given period, and carrying extensions such as key usage and
-subject alternative names. Every `.crt` file and every certificate entry inside the
-`.p12` stores below is an X.509 certificate.
-
-The subject is whatever identity the certificate was issued to — the CA's own cert has
-itself as subject, and each leaf cert's subject is the service or test identity it was
-issued for. In `service-producer-keystore.p12` the subject is `CN=service-producer`
-(this module's own server identity); the other entries below carry their own subjects,
-e.g. `CN=service-consumer` and `CN=service-unknown` for the test-client certs.
+This module's own identity is `CN=service-producer`. The two test keystores hold the identities of the
+clients the integration test plays:
 
 | File | Contains | Used for |
 |---|---|---|
@@ -146,7 +136,9 @@ What a keystore, truststore, certificate and PKCS#12 are — and how the handsha
 is explained in [root README — PKI, keystores, TLS handshake](../README.md#pki).
 
 <a id="layers-of-checks"></a>
-### <span style="color:hsl(80,80%,50%)">4.2 Three layers of checks</span>
+### <span style="color:hsl(80,80%,50%)">4.2 The checks, in order</span>
+
+A request passes three components, and each one rejects something the one before it can't see:
 
 | Layer | Component | Rejects | Result for caller |
 |---|---|---|---|
@@ -156,7 +148,7 @@ is explained in [root README — PKI, keystores, TLS handshake](../README.md#pki
 | L7 / OAuth 2.0 | `CertificateBoundTokenValidator`, run by `KidJwtDecoder` | token without `cnf.x5t#S256`, or bound to another certificate (RFC 8705) | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
 | L7 / OAuth 2.0 | `SecurityConfig` | valid token without scope `greetings.read` | `403` (`insufficient_scope`) |
 
-Tomcat's check is standard X.509 path validation (JSSE) against `truststore.p12`. It walks the
+Tomcat's check is standard X.509 path validation ([root README, 7.4](../README.md#path-validation)) against `truststore.p12`. It walks the
 presented cert's issuer chain and confirms it ends at the demo root CA entry. It then checks that
 every cert in the chain is correctly signed and within its validity period, and that the leaf's key
 usage / extended key usage allow TLS client authentication. That's all it checks: **it has no
@@ -167,7 +159,8 @@ identity/authorization is entirely the filter's job, one layer up.
 The filter reads the verified chain from the standard servlet attribute
 `jakarta.servlet.request.X509Certificate`, extracts the CN via [`LdapName`][LdapName], and stores it as
 request attribute `mtls.client.cn` so the controller can echo `callerCn`.
-`/actuator/health` is exempt from the CN check (the TLS layer still applies); `/actuator/info` is not.
+`/actuator/health` and the paths below it are exempt from the CN check (the TLS layer still applies);
+`/actuator/info` is not.
 Neither needs a token. The filter runs before Spring Security, so an unknown CN gets `403` even with a
 valid token. The full token flow is in the [root README, section 20](../README.md#oauth2).
 
@@ -231,24 +224,17 @@ into the [`Environment`][Environment] so decryption is transparent to every cons
 
 ```mermaid
 sequenceDiagram
-    participant Boot as SpringApplication
-    participant BFPP as EnableEncryptablePropertiesBeanFactoryPostProcessor
-    participant Env as Environment (PropertySources)
-    participant Wrap as EncryptablePropertySource wrapper
-    participant Det as EncryptablePropertyDetector
-    participant Enc as StringEncryptor (PBE / AES-256)
-    participant DS as DataSourceProperties → HikariCP
-
-    Boot->>BFPP: context refresh (before any bean is created)
-    BFPP->>Env: replace every PropertySource with an encryptable wrapper
-    DS->>Wrap: getProperty("spring.datasource.password")
-    Wrap->>Det: isEncrypted("ENC(NO0t…)")?
-    Det-->>Wrap: yes — prefix "ENC(" and suffix ")"
-    Wrap->>Enc: decrypt("NO0t…")
-    Note over Enc: key = PBKDF2-HMAC-SHA512(master key, salt, 1000)<br/>plain = AES-256-CBC-decrypt(key, iv, ciphertext)
-    Enc-->>Wrap: "mtls_s3cret"
-    Wrap-->>DS: "mtls_s3cret" (cached)
-    DS->>DS: open JDBC pool, Flyway migrates
+    participant J as Jasypt starter
+    participant E as Spring Environment
+    participant X as StringEncryptor
+    participant D as DataSourceProperties
+    J->>E: before any bean exists: wrap every PropertySource
+    D->>E: getProperty("spring.datasource.password")
+    Note over E: value looks like ENC(…)?
+    E->>X: decrypt("NO0t…")
+    X-->>E: "mtls_s3cret"
+    E-->>D: "mtls_s3cret" (cached, in memory only)
+    D->>D: open the JDBC pool, Flyway migrates
 ```
 
 1. **Auto-configuration** — the starter registers
@@ -355,6 +341,13 @@ java -cp ~/.m2/repository/org/jasypt/jasypt/1.9.3/jasypt-1.9.3.jar \
 # ----OUTPUT----
 # mtls_s3cret
 ```
+
+- Pass only the text inside `ENC(` … `)`.
+- Algorithm, IV generator and iterations must be the ones used to encrypt. Any mismatch fails with
+  `EncryptionOperationNotPossibleException`.
+- The online Jasypt tools we tried (javainuse, rundevelrun, 8gwifi) can't decrypt this format: they
+  assume a different algorithm or don't read the random IV from the value. Decrypt locally, and never
+  paste a real master key into a website.
 
 <a id="rotating-the-db-password"></a>
 ### <span style="color:hsl(0,70%,60%)">6.6 Rotating the DB password</span>
@@ -511,13 +504,17 @@ truststore. Because the class name ends in `Test`, Surefire runs it in the `test
 | `trustedButNotAllowListedClientIsForbidden` | `service-unknown` | bound to `service-consumer` | `403` |
 | `missingAccessTokenIsUnauthorized` | `service-consumer` | none | `401` |
 | `tokenWithoutGreetingsScopeIsForbidden` | `service-consumer` | bound, scope `profile` | `403` |
-| `tokenForAnotherAudienceIsUnauthorized` | `service-consumer` | `aud` = `service-consumer` | `401` |
-| `tokenWithUnknownKidIsUnauthorized` | `service-consumer` | `kid` not in the JWKS | `401` |
+| `tokenForAnotherAudienceIsUnauthorized` | `service-consumer` | bound, `aud` = `service-consumer` | `401`, `The aud claim is not valid` |
+| `tokenWithUnknownKidIsUnauthorized` | `service-consumer` | `kid` not in the JWKS | `401`, `No signing key with kid` |
 | `unboundBearerTokenIsUnauthorized` | `service-consumer` | valid, but no `cnf` | `401`, `not certificate-bound`, `resource_metadata` in `WWW-Authenticate` |
 | `tokenBoundToAnotherCertificateIsUnauthorized` | `service-consumer` | bound to `service-unknown`'s certificate | `401`, `does not match the cnf claim` |
 | `protectedResourceMetadataAdvertisesCertificateBoundTokens` | `service-consumer` | none | RFC 9728 document: `resource`, `authorization_servers`, `scopes_supported`, `bearer_methods_supported`, `tls_client_certificate_bound_access_tokens: true` |
 | `healthNeedsNeitherTokenNorAllowListedCn` | `service-unknown` | none | `200` |
-| `handshakeFailsWithoutClientCertificate` | none | — | [`ResourceAccessException`][ResourceAccessException] (TLS) |
+| `handshakeFailsWithoutClientCertificate` | none | — | [`ResourceAccessException`][ResourceAccessException] on a URL that answers `200` with a certificate |
+
+`ClientCertificateFilterTest` needs no Docker. It checks which paths skip the CN check: only
+`/actuator/health` and the paths below it, judged by the normalized path, so
+`/actuator/health/../../api/v1/…` doesn't.
 
 <a id="project-layout"></a>
 ## <span style="color:hsl(260,60%,65%)">11. 📁 <a name="h-11-project-layout"><img src="images/icons/heading/README/11-project-layout.svg" height="36" align="middle" alt="Project layout"></a></span>
@@ -550,7 +547,8 @@ service-producer
     └── test
         ├── java/com/org/mtls/producer
         │   ├── MtlsIntegrationTest.java
-        │   └── TestcontainersConfiguration.java
+        │   ├── TestcontainersConfiguration.java
+        │   └── filter/ClientCertificateFilterTest.java
         └── resources/ssl/service-consumer-keystore.p12, service-unknown-keystore.p12
 ```
 
@@ -577,9 +575,7 @@ service-producer
 **Q:** How can you create a keystore and a truststore from an X.509 `.crt` file issued by a CA?
 
 **A:** The truststore needs only the CA certificate. The keystore also needs the **private key**, and a
-`.crt` does not contain one: the CA only signed the public key from your CSR. The private key is
-wherever the CSR was generated, either a `.key` file (openssl) or the keystore you ran
-`keytool -certreq` against.
+`.crt` doesn't contain one: it is wherever the CSR was made. For this module:
 
 | File | `service-producer-keystore.p12` | `truststore.p12` |
 |---|---|---|
@@ -587,69 +583,13 @@ wherever the CSR was generated, either a `.key` file (openssl) or the keystore y
 | `service-producer.crt`: certificate issued by the CA | ✅ | ❌ |
 | `ca.crt`: CA certificate, plus any intermediates | ✅ as the chain | ✅ |
 
-**Keystore, when the CSR was made with openssl** (the key is a `.key` file). This is what
-`generate-certs.sh` does:
+The commands are the same as for the consumer, with `service-producer` in place of `service-consumer`. The
+[consumer README, 12.1](../service-consumer/README.md#qa-keystore-from-crt) has them for openssl and
+keytool, together with the checks and the usual traps.
 
-```bash
-# check that key and certificate belong together: both hashes must be identical
-openssl x509 -noout -pubkey -in service-producer.crt | openssl sha256
-openssl pkey -pubout -in service-producer.key | openssl sha256
-
-# with intermediates, bundle the chain first: cat intermediate.crt root.crt > ca.crt
-openssl pkcs12 -export -name service-producer \
-  -inkey service-producer.key -in service-producer.crt -certfile ca.crt \
-  -out service-producer-keystore.p12 -passout pass:changeit
-```
-
-`-name` becomes the entry's alias. It must match `spring.ssl.bundle.jks.service-producer.key.alias`
-(`service-producer`).
-
-**Keystore, when the CSR was made with keytool** (the key already sits in a keystore). Import the CA
-chain, then the signed certificate under the **same alias as the key**. That replaces the self-signed
-placeholder, and the entry stays a `PrivateKeyEntry`:
-
-```bash
-keytool -importcert -noprompt -alias ca -file ca.crt \
-  -keystore service-producer-keystore.p12 -storepass changeit
-keytool -importcert -alias service-producer -file service-producer.crt \
-  -keystore service-producer-keystore.p12 -storepass changeit
-```
-
-**Truststore**, the CA certificate only:
-
-```bash
-keytool -importcert -noprompt -alias mtls-demo-ca -file ca.crt \
-  -keystore truststore.p12 -storetype PKCS12 -storepass changeit
-```
-
-The producer's truststore must hold the CA that signed its **callers'** certificates, not
-`service-producer.crt`. Trusting a CA accepts every certificate that CA issues, which is why the CN
-allow-list ([4.2](#how-mutual-tls-is-enforced)) is still needed. For more CAs, repeat `-importcert` with
-another alias.
-
-**Check the result**, then point the bundle at the new files with `SSL_KEYSTORE_LOCATION=file:/…` and
-`SSL_TRUSTSTORE_LOCATION=file:/…` ([Configuration reference](#configuration-reference)):
-
-```bash
-# expect: Entry type: PrivateKeyEntry, Certificate chain length: 2 or more
-keytool -list -v -keystore service-producer-keystore.p12 -storepass changeit
-# expect: one trustedCertEntry per CA
-keytool -list -keystore truststore.p12 -storepass changeit
-```
-
-**Traps**
-
-- **Lost private key:** it cannot be recovered. Generate a new key and CSR, and ask the CA to reissue
-  the certificate (rekey).
-- **DER instead of PEM** (binary, no `-----BEGIN`): convert it with
-  `openssl x509 -inform der -in cert.cer -out cert.crt`.
-- **Chain missing from the keystore:** clients that don't have the intermediate fail with
-  `PKIX path building failed`.
-- **mTLS:** each side has its own keystore (its own key and certificate), and each side's truststore
-  holds the CA that signed the *other* side's certificate.
-
-Keystore vs truststore and the store formats are covered in
-[root README — keystores, truststores and file formats](../README.md#stores-and-formats).
+One thing differs here. The producer's truststore must hold the CA that signed its **callers'**
+certificates, not `service-producer.crt`. Trusting a CA accepts every certificate that CA issues, which
+is why the CN allow-list ([4.2](#layers-of-checks)) is still needed.
 
 <a id="qa-ca-private-key"></a>
 ### <span style="color:hsl(80,80%,50%)">13.2 Does the CA email me the private key?</span>
@@ -661,16 +601,7 @@ the key pair and send a **CSR** (certificate signing request): your public key a
 with your private key to prove you hold it. The CA checks who you are, signs the public key and sends
 back only the certificate.
 
-```mermaid
-sequenceDiagram
-    participant You as You (service-producer host)
-    participant CA
-    You->>You: generate key pair → service-producer.key (never leaves)
-    You->>CA: CSR = public key + subject, signed with the private key
-    CA->>CA: verify identity or domain, sign the public key
-    CA-->>You: service-producer.crt + CA chain
-    You->>You: key + certificate + chain → service-producer-keystore.p12
-```
+The [root README, 7.2](../README.md#csr-flow) draws the exchange. The part you run:
 
 ```bash
 # -addext requests the SAN: the consumer checks the host it dialled against the SAN
@@ -717,59 +648,21 @@ certificate (rekey); most CAs do that free of charge while the certificate is st
 **Q:** Does a service need a keystore if it only consumes an external service but doesn't expose
 any REST API, or the other way round?
 
-**A:** It depends on which side has to prove its identity, not on which way the calls go. A
-**keystore** holds the service's *own* private key and certificate. It's needed whenever *this*
-service must prove who it is in a TLS handshake. A **truststore** holds the CA certificates used to
-check *the other side*.
+**A:** It depends on which side has to prove its identity, not on which way the calls go. A service needs
+a **keystore** when *it* must show a certificate, and a **truststore** when it must check *the other
+side's*.
 
-| Service | TLS mode | Keystore | Truststore |
-|---|---|---|---|
-| Only calls other services | one-way TLS (ordinary HTTPS) | ❌ not needed | only if the server's CA isn't already trusted by the JDK (`cacerts`), e.g. a private CA like the demo CA here |
-| Only calls other services | mTLS: the server asks for a client certificate | ✅ its client certificate and key | same rule as above |
-| Only serves an API | HTTPS | ✅ its server certificate and key | ❌ not needed |
-| Only serves an API | mTLS (`client-auth: need`) | ✅ | ✅ the CAs whose client certificates it accepts |
-| Only serves an API, TLS ends in front of it (ingress, load balancer, service mesh) | plain HTTP inside | ❌ | ❌ |
-
-- **A pure client using ordinary HTTPS needs no keystore.** Calling a public API only requires
-  trusting the server's CA, and the JDK's default truststore already holds the public CAs. There is
-  nothing to configure.
-- **A pure client needs a keystore as soon as the server asks for a client certificate (mTLS).**
-  In Spring Boot two different components are involved, one on each service:
-  - **On the called service, Tomcat does the asking.** With `server.ssl.client-auth: need`, Spring
-    Boot's [`SslConnectorCustomizer`][SslConnectorCustomizer] configures the embedded Tomcat to send a
-    `CertificateRequest` in every handshake and to refuse connections without a client certificate.
-    That service's own stores go to Tomcat through `server.ssl.bundle`: the keystore for its *server*
-    certificate, and the truststore to check the client's certificate.
-  - **On the calling service, the HTTP client does the answering.** Tomcat plays no part in an
-    outbound call. The client certificate must come from the [`SSLContext`][SSLContext] of the HTTP
-    client making the call: Feign, [`RestClient`][RestClient], `WebClient` or the JDK
-    [`HttpClient`][HttpClient]. In Spring Boot you give that client an SSL bundle that contains a
-    keystore; this project does it with [`HttpClientSettings`][HttpClientSettings]`.ofSslBundle(...)` in the consumer's `ProducerFeignConfiguration`.
-  - **No keystore in the client's `SSLContext` means no certificate to send.** The client answers the
-    `CertificateRequest` with an empty certificate list, and Tomcat on the called service aborts the
-    handshake. A JDK 27 client without key managers calling the producer got
-    [`SSLHandshakeException`][SSLHandshakeException]`: (certificate_required) Received fatal alert: certificate_required`.
-    The same client with the consumer's keystore got `200` with `callerCn: service-consumer`.
-- **A pure server always needs a keystore for HTTPS**, because it must present a certificate and sign
-  the handshake with its private key. It needs a truststore only if it verifies client certificates.
-
-**What that means for this module.** The producer is the "only serves an API" case. It calls no other
-service over HTTPS; its only outbound connection is JDBC to PostgreSQL.
+The producer is the "only serves an API" case. It calls no service with its own certificate; it only
+downloads Keycloak's public keys and talks to PostgreSQL.
 
 - It needs `service-producer-keystore.p12` because it serves HTTPS on `:8443`.
-- It needs `truststore.p12` only because it runs `client-auth: need` and must verify the callers'
+- It needs `truststore.p12` only because it runs `client-auth: need` and must check the callers'
   certificates. With one-way HTTPS the truststore could go.
-- The consumer is the mirror case. It still needs a keystore for its calls, because the producer asks
-  for a client certificate.
+- The consumer is the mirror case. It needs a keystore even for its outgoing calls, because the producer
+  asks for a client certificate.
 
-In Spring Boot, an SSL bundle may hold just one of the two stores:
-
-- **Truststore only:** gives an HTTP client trust in a private CA without presenting a client
-  certificate.
-- **Keystore only:** trust falls back to the JDK's default truststore. [`DefaultSslManagerBundle`][DefaultSslManagerBundle]
-  initialises the [`TrustManagerFactory`][TrustManagerFactory] with `null`, and `null` means the JDK default.
-- **Server side:** `server.ssl.bundle` needs the keystore. Add a truststore and
-  `server.ssl.client-auth: need` only for mTLS.
+The [consumer README, 12.6](../service-consumer/README.md#qa-keystore-by-role) has the table for every
+combination of role and TLS mode, and what a Spring Boot bundle does with only one store.
 
 <a id="qa-https-without-keystore"></a>
 ### <span style="color:hsl(30,80%,55%)">13.4 How can a service make HTTPS calls without a keystore, and why does mTLS need one?</span>
@@ -777,170 +670,22 @@ In Spring Boot, an SSL bundle may hold just one of the two stores:
 **Q:** Why doesn't a service need a keystore if it has to make HTTPS calls? How can it build an
 [`SSLContext`][SSLContext] for an HTTPS call without one? And what changes with mTLS?
 
-**A:** Because in ordinary (one-way) TLS only the **server** proves who it is. A keystore holds a
-private key, and only the side that must prove its identity needs one. A client needs just two
-things, and neither comes from a keystore:
+**A:** In ordinary (one-way) TLS only the **server** proves who it is, so only the server needs a private
+key. The client needs trusted CA certificates to check the server, and session keys, which every
+handshake creates fresh in memory. Neither comes from a keystore, so `SSLContext.init(null, trustManagers,
+null)` is enough.
 
-1. **Trust anchors, to check the server.** The server sends its certificate chain and signs the
-   handshake (`CertificateVerify`) with its private key. The client checks that the chain ends at a CA
-   it trusts, and that the certificate covers the host it dialled. That takes a **truststore**, which
-   holds only public CA certificates. The JDK ships one: `$JAVA_HOME/lib/security/cacerts`, a
-   password-less PKCS#12 file with 111 public CAs in JDK 27 and no private keys.
-2. **Session keys, to encrypt the traffic.** These are not stored anywhere. Every handshake runs an
-   ephemeral key exchange (X25519, a form of ECDHE; on JDK 27 the hybrid `X25519MLKEM768`, X25519
-   plus post-quantum ML-KEM-768). Each side creates a throwaway key pair in memory, they swap the
-   public halves in `ClientHello` and `ServerHello`, and both derive the same secret.
-   So the client takes part in the encryption without owning any long-term key. A keystore's private
-   key only ever *signs* the handshake; it never encrypts the traffic.
+In mTLS the server also sends a `CertificateRequest`, and the client must answer with a certificate *and* a
+signature made with its private key. That takes a keystore. Called with and without one, this producer
+answers:
 
-```mermaid
-sequenceDiagram
-    participant C as Client, no keystore
-    participant S as Server, with keystore
-    C->>S: ClientHello + ephemeral X25519 public key
-    S-->>C: ServerHello + ephemeral X25519 public key
-    Note over C,S: both derive the same session keys (ECDHE)
-    S-->>C: Certificate chain + CertificateVerify signed with the server's private key
-    Note over C: TRUSTSTORE: does the chain end at a trusted CA?<br/>does the SAN cover the host?
-    S-->>C: Finished
-    C->>S: Finished, then the encrypted HTTP request
-```
-
-**How the `SSLContext` is built without one.** `SSLContext.init(keyManagers, trustManagers, random)`
-accepts `null` key managers. With no key managers the client simply has no certificate to offer. If
-a server asks for one (`CertificateRequest`), the client answers with an empty certificate list.
-
-```java
-// 1. Zero configuration: the JDK's default SSLContext has no key managers
-//    (javax.net.ssl.keyStore is not set) and trusts the CAs in cacerts.
-HttpClient client = HttpClient.newHttpClient();
-
-// 2. Explicit: trust a private CA, still without a keystore
-KeyStore trust = KeyStore.getInstance("PKCS12");
-try (InputStream in = Files.newInputStream(Path.of("truststore.p12"))) {
-    trust.load(in, "changeit".toCharArray());
-}
-TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-tmf.init(trust);                                 // tmf.init((KeyStore) null) would mean the JDK's cacerts
-SSLContext ctx = SSLContext.getInstance("TLS");
-ctx.init(null, tmf.getTrustManagers(), null);    // null key managers: no client certificate
-HttpClient privateCaClient = HttpClient.newBuilder().sslContext(ctx).build();
-```
-
-Both variants were run on JDK 27 against `https://api.github.com`. Each gave `HTTP 200`, `TLSv1.3`,
-`TLS_AES_128_GCM_SHA256` and *client certificate sent = false*. GitHub's certificate
-(`CN=*.github.com`) is issued by Sectigo, one of the CAs in `cacerts`.
-
-The classes in that code:
-
-- [`HttpClient`][HttpClient]: the JDK's HTTP client, which takes the `SSLContext`.
-- [`KeyStore`][KeyStore]: loads the `.p12` file, here holding only the CA certificate.
-- [`TrustManagerFactory`][TrustManagerFactory]: turns those CA certificates into trust managers,
-  which check the server.
-- [`KeyManagerFactory`][KeyManagerFactory]: turns a keystore's private key into key managers,
-  which present *our* certificate. This is the part a client without a keystore leaves out.
-
-**In Spring Boot:**
-
-- **Calling a public HTTPS API needs no SSL configuration at all.** [`RestClient`][RestClient], Feign
-  and the JDK `HttpClient` fall back to the JDK's default trust store.
-- **For a private CA**, declare a bundle with only a truststore and hand it to the client, e.g. with
-  [`HttpClientSettings`][HttpClientSettings]`.ofSslBundle(...)`, as this project does.
-  [`DefaultSslManagerBundle`][DefaultSslManagerBundle] then initialises the `KeyManagerFactory` without
-  a keystore, so there is no client certificate to send.
-
-```yaml
-spring:
-  ssl:
-    bundle:
-      jks:
-        partner-api:
-          truststore:                 # no keystore section
-            location: classpath:ssl/partner-ca.p12
-            password: changeit
-```
-
-**In mTLS the answer flips: the calling service *must* have a keystore.** In mTLS the server also asks
-the client to prove who it is. Proving means the same thing for the client as for the server:
-presenting a certificate *and* signing the handshake with the matching private key. A truststore
-can't do that, because it holds only public CA certificates. So the calling service needs both
-stores, for two different jobs:
-
-| Store | Job in the mTLS handshake | Becomes, inside the `SSLContext` |
-|---|---|---|
-| **Truststore** (CA certificates) | Verify the *server's* certificate chain and hostname | trust managers, from `TrustManagerFactory` |
-| **Keystore** (own private key + certificate chain) | Answer the server's `CertificateRequest`: send the *client* certificate chain and sign `CertificateVerify` with the private key | key managers, from `KeyManagerFactory` |
-
-```mermaid
-sequenceDiagram
-    participant C as Client, keystore + truststore
-    participant S as Server, client-auth need
-    C->>S: ClientHello + ephemeral key share
-    S-->>C: ServerHello + ephemeral key share
-    Note over C,S: session keys from ECDHE, exactly as in one-way TLS
-    S-->>C: CertificateRequest listing the CAs it accepts
-    S-->>C: server Certificate + CertificateVerify
-    Note over C: TRUSTSTORE: server chain and SAN
-    S-->>C: Finished
-    Note over C: KEYSTORE: pick a key whose certificate<br/>chains to one of the accepted CAs
-    C->>S: client Certificate + CertificateVerify signed with the client's private key
-    Note over S: server truststore checks the client chain,<br/>then the app checks the identity (CN allow-list)
-    C->>S: Finished, then the encrypted HTTP request
-```
-
-The client's private key never leaves the client. `CertificateVerify` carries only a signature over the
-handshake so far. The server checks that signature with the public key from the client's certificate,
-which proves the client holds the matching private key. mTLS adds authentication of the client; the
-traffic is still encrypted with the same ECDHE session keys as in one-way TLS.
-
-**Building the `SSLContext` for mTLS.** It's the code above plus a `KeyManagerFactory`; the only
-change is the first argument of `init`:
-
-```java
-KeyStore keys = KeyStore.getInstance("PKCS12");
-try (InputStream in = Files.newInputStream(Path.of("service-consumer-keystore.p12"))) {
-    keys.load(in, "changeit".toCharArray());
-}
-KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-kmf.init(keys, "changeit".toCharArray());         // private key + certificate chain
-
-SSLContext ctx = SSLContext.getInstance("TLS");
-ctx.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);   // key managers + trust managers = mTLS
-HttpClient mtlsClient = HttpClient.newBuilder().sslContext(ctx).build();
-```
-
-Run on JDK 27 against the producer, which runs `client-auth: need`, the difference is exactly that
-argument:
-
-| `ctx.init(...)` | Result |
+| Client's `ctx.init(...)` | Result |
 |---|---|
 | `init(null, trust, null)` | `SSLHandshakeException: (certificate_required) Received fatal alert: certificate_required` |
 | `init(kmf.getKeyManagers(), trust, null)` | `200` with `callerCn: service-consumer` |
 
-**In Spring Boot you don't write that code.** A bundle that holds both stores does it:
-
-```yaml
-spring:
-  ssl:
-    bundle:
-      jks:
-        service-consumer:
-          key:
-            alias: service-consumer
-          keystore:                  # own key + certificate: makes this an mTLS client
-            location: classpath:ssl/service-consumer-keystore.p12
-            password: changeit
-          truststore:                # the CA that signed the server's certificate
-            location: classpath:ssl/truststore.p12
-            password: changeit
-```
-
-[`SslBundle`][SslBundle]`.createSslContext()` builds the key managers from the keystore and the trust
-managers from the truststore, then calls `SSLContext.init(keyManagers, trustManagers, null)`: the mTLS
-version of the code above. The consumer's `ProducerFeignConfiguration` hands that bundle to the JDK
-`HttpClient` through `HttpClientSettings.ofSslBundle(...)`. Step by step: the consumer README's
-[12.4](../service-consumer/README.md#qa-stores-at-startup) and
-[12.5](../service-consumer/README.md#qa-stores-per-request).
+The client-side code and the Spring Boot configuration are in the
+[consumer README, 12.7](../service-consumer/README.md#qa-https-without-keystore).
 
 <a id="qa-shared-truststore"></a>
 ### <span style="color:hsl(120,60%,45%)">13.5 Do two services calling each other over mTLS need to swap truststores, or can they share one?</span>
@@ -949,62 +694,14 @@ version of the code above. The consumer's `ProducerFeignConfiguration` hands tha
 mTLS? Can one truststore holding both services' certificate chains and hostnames be kept and used by
 both?
 
-**A:** They can share one, and nothing has to be exchanged, as long as both certificates are issued by
-the same CA, which is the usual setup. Each side's truststore must hold the CA that signed the
-*other* side's certificate. With a common CA, "the other side's CA" is the same certificate for both
-services, so both truststores end up with identical contents.
+**A:** They can share one, and nothing has to be exchanged, as long as both certificates are issued by the
+same CA. A truststore holds the CA that signed the *other* side's certificate. With a common CA that is
+the same certificate for both services, and this repo already works that way: both `truststore.p12` files
+hold exactly one entry, `mtls-demo-ca`.
 
-This repo already works that way:
-
-- Both `truststore.p12` files hold exactly one entry, `mtls-demo-ca` (`CN=mTLS Demo Root CA`), with
-  the same SHA-256 fingerprint (`86:1A:4B:…:B3:82`). The files differ byte for byte only because
-  PKCS#12 uses random salts.
-- A run on JDK 27 with the files swapped still returned `200` with `callerCn: service-consumer`. The
-  producer loaded the consumer's truststore, and the consumer loaded the producer's.
-
-What goes into the shared truststore, and what doesn't:
-
-| Item | In the truststore? | Why |
-|---|---|---|
-| The CA certificate (root, plus intermediates the peers don't send) | ✅ | Path validation needs only this: each side's certificate must chain up to it. |
-| Each service's own (leaf) certificate | ❌ normally | Trusting the CA already accepts every certificate it issues. Adding leaves is *pinning*, and then every renewal means updating the other side's truststore: exactly the exchange you want to avoid. |
-| Hostnames | ❌ never | A truststore holds no hostnames. The client compares the host it dialled with the SAN inside the *server's* certificate (`DNS:localhost` and `IP:127.0.0.1` here). |
-| Private keys | ❌ never | They belong in each service's own **keystore**, which is never shared. |
-
-When both services call each other:
-
-- **Each service still needs its own keystore** with its own private key. Every certificate then acts
-  as both a server and a client certificate. Its extended key usage must therefore include both
-  `serverAuth` and `clientAuth`, as this repo's certificates do.
-- **Only the calling side checks a hostname.** The calling service checks the other's SAN; the
-  service being called checks no hostname at all. It identifies the caller from the certificate
-  instead, as the producer's CN allow-list does.
-- **With two different CAs** (two teams or companies), each truststore must hold the *other* side's
-  CA. One combined truststore with both CAs works for both services, but it widens trust: each
-  service then also accepts peers issued by its own CA. Inside one organisation that's usually fine.
-  Across organisations, prefer separate truststores.
-- **Sharing the file is safe, because it holds no secrets, only public certificates.** Protect its
-  integrity all the same: anyone who can add a CA to the shared file gets their certificates accepted
-  by both services.
-- **Rotation:** with a shared CA, renewing one service's certificate touches only that service's
-  keystore. Only rotating the CA itself changes the shared truststore:
-  1. add the new CA;
-  2. re-issue the certificates;
-  3. remove the old CA.
-
-In Spring Boot, both services can point their bundle's truststore at the same file, for example a
-mounted secret. The keystore section stays per service:
-
-```yaml
-spring:
-  ssl:
-    bundle:
-      jks:
-        service-consumer:                    # same truststore settings in both services
-          truststore:
-            location: file:/etc/mtls/truststore.p12
-            password: ${TRUSTSTORE_PASSWORD}
-```
+The services' own certificates and hostnames don't go into the truststore, and private keys never do. The
+[consumer README, 12.8](../service-consumer/README.md#qa-shared-truststore) explains why, and covers two
+different CAs, rotation and the configuration for one shared file.
 
 <a id="qa-private-key"></a>
 ### <span style="color:hsl(250,75%,65%)">13.6 What is a private key, how do you create one, and what's inside it?</span>
@@ -1019,8 +716,8 @@ signs and can be shared with anyone. The private half must never leave the host 
 ([13.2](#qa-ca-private-key)) — whoever holds it can do two things the public key alone cannot:
 
 - **Sign** — produce a signature over data that anyone with the public key can verify came from the
-  key holder. TLS uses this in `CertificateVerify` during the handshake ([13.2](#qa-ca-private-key)
-  diagram).
+  key holder. TLS uses this in `CertificateVerify` during the handshake
+  ([13.9](#qa-handshake-signing)).
 - **Decrypt** — recover plaintext encrypted with the matching public key. TLS 1.3 ([Stack](#stack))
   doesn't use this for the session itself — session keys come from ephemeral X25519/ECDHE instead
   ([13.4](#qa-https-without-keystore)) — so here the private key's only job in the handshake is
@@ -1051,7 +748,7 @@ openssl req -newkey rsa:2048 -nodes -sha256 \
 
 `-nodes` ("no DES") writes `service-producer.key` **unencrypted** — anyone who can read the file
 has the key. That's fine here because the script immediately folds it into a password-protected
-`.p12` ([4.1](#how-mutual-tls-is-enforced)) and the loose file never leaves the CA host; a
+`.p12` ([4.1](#how-mutual-tls-is-enforced)) and the loose copy stays in `certs/out` on your machine; a
 standalone `.key` you intend to keep around should instead be generated with a passphrase
 (`-aes256`) or protected by filesystem/KMS permissions. It also never gets the chance to be
 committed by accident — `*.key` and `certs/out/` are both in `.gitignore`.
@@ -1110,7 +807,7 @@ MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCsfUDq96n8UaKx
 -----END PRIVATE KEY-----
 ```
 
-Two header styles show up in the wild, and it matters which one a tool expects:
+Three headers show up in the wild, and it matters which one a tool expects:
 
 | Header | Format | Notes |
 |---|---|---|
@@ -1269,8 +966,8 @@ which fills the same `Attributes` section in instead of leaving it empty:
                     DNS:service-producer, DNS:localhost, IP Address:127.0.0.1
 ```
 
-Since modern clients (JDK, browsers) reject a certificate with no SAN at all for hostname checks, a
-CSR sent to a real CA should always request one — even though the CA may still override it with its
+Browsers reject a server certificate that has no SAN (the JDK still falls back to the CN), so a CSR
+sent to a real CA should always request one — even though the CA may still override it with its
 own policy.
 
 **On the wire / on disk**, a CSR is Base64(DER) between markers, the same shape as the private key
@@ -1304,111 +1001,34 @@ the private key ([13.2](#qa-ca-private-key)): a new CSR is one `openssl req` awa
 **Q:** What is signing during the TLS handshake, and why does it need a private key?
 
 **A:** Signing is how each side proves, *during this very handshake*, that it owns the certificate it
-just sent. A certificate is public: anyone can copy it and send it again, so presenting one proves
-nothing. Ownership is proven by a fresh signature that only the holder of the matching private key
-can produce.
+just sent. A certificate is public, so presenting one proves nothing. A fresh signature over the
+handshake proves it, because only the holder of the matching private key can make one, and anyone can
+check it with the public key in the certificate.
 
-**What gets signed.** In TLS 1.3 the proof is the `CertificateVerify` message, sent right after the
-`Certificate` message. It carries a digital signature over:
+The producer signs with the key from `service-producer-keystore.p12` in every full handshake. Because it
+runs `client-auth: need`, it also demands such a signature from the caller. A caller with a copied
+`service-consumer.crt` but without the key fails there.
 
-1. 64 space bytes and a context string, either `TLS 1.3, server CertificateVerify` or
-   `TLS 1.3, client CertificateVerify`. A server's signature can therefore never pass as a client's.
-2. The hash of the handshake so far: every message from `ClientHello` on, including both sides'
-   random values, both ephemeral ECDHE key shares and the certificate just sent.
-
-The server signs in every full handshake. The client signs only in mTLS, after the server's
-`CertificateRequest`. In this project both sides use `rsa_pss_rsae_sha256`, that is RSA-PSS over a
-SHA-256 hash ([root README — what this project negotiates](../README.md#negotiated-parameters)).
-
-**Why only a private key can do it.** Producing a signature is a calculation that needs the private
-key. Checking one needs only the matching public key, which anyone can have. The peer takes the
-public key from the certificate it just received and verifies the signature:
-
-- **Valid:** the sender holds the private key that belongs to this certificate.
-- **Invalid:** the peer aborts the handshake with a `decrypt_error` alert.
-
-Try it with this repo's keys (the PEM files in `certs/out`, see
-[root README — Quick start](../README.md#quick-start), step 3). Sign some bytes with the consumer's private
-key, then verify:
-
-```bash
-cd certs/out
-echo -n "stand-in for the handshake transcript" > transcript.bin
-openssl dgst -sha256 -sigopt rsa_padding_mode:pss -sign service-consumer.key -out transcript.sig transcript.bin
-openssl x509 -in service-consumer.crt -pubkey -noout > consumer-pub.pem
-openssl dgst -sha256 -sigopt rsa_padding_mode:pss -verify consumer-pub.pem -signature transcript.sig transcript.bin
-```
-
-| Verified with | Data | Result (OpenSSL 3.5) |
-|---|---|---|
-| the consumer's public key | unchanged | `Verified OK` |
-| the consumer's public key | one byte changed | `Verification failure` (`bad signature`) |
-| the producer's public key | unchanged | `Verification failure` |
-
-The signature is 256 bytes, the size of the 2048-bit RSA key.
-
-**Why the handshake transcript is what gets signed.** The transcript contains this connection's
-random values and ephemeral key shares, which gives two guarantees:
-
-- **No replay.** A signature captured from one handshake is useless in any other, because every
-  transcript is different.
-- **No man in the middle.** An attacker who swaps in their own ECDHE key share changes the
-  transcript. Without the private key they can't sign the changed transcript, so the victim aborts.
-  This is what ties the certificate's identity to the key exchange that protects the traffic.
-
-**Two signatures, two private keys.**
-
-```mermaid
-flowchart LR
-    CAK["CA private key<br/>kept offline"] -- "signs once, at issuance" --> CERT["service certificate<br/>public key + CN + SAN"]
-    SK["service private key<br/>in the keystore"] -- "signs in every handshake" --> CV["CertificateVerify<br/>signature over the transcript"]
-    CERT --> P1["peer checks the CA signature with the CA certificate<br/>from its truststore: this public key belongs to this CN"]
-    CV --> P2["peer checks the CertificateVerify signature with the public key<br/>from the certificate: the sender holds the private key"]
-```
-
-- **The CA's signature** is made once, with the CA's private key. It vouches that the public key in
-  the certificate belongs to `CN=service-consumer`. The peer checks it with the CA certificate from
-  its truststore.
-- **The `CertificateVerify` signature** is made in every full handshake, with the service's own
-  private key from its keystore. It proves that whoever is on the other end right now holds that key.
-
-Both are needed. The first alone could be replayed by anyone who copied the certificate. The second
-alone proves possession of *a* key, but not whose key it is.
-
-**Signing, not encrypting.** In TLS 1.3 the certificate's key only signs. The traffic keys come from
-the ephemeral ECDHE exchange, so a private key stolen later can't decrypt recorded traffic (forward
-secrecy). It would, however, let the thief impersonate the service until the certificate is revoked
-or expires. The old TLS 1.2 `TLS_RSA_*` cipher suites used the certificate's key to *decrypt* the
-session secret instead, and TLS 1.3 dropped them for that reason.
-
-More on the private key itself: [13.6](#qa-private-key). Signature algorithms in general:
-[root README — digital signatures](../README.md#digital-signatures).
+What exactly is signed, why that stops replay and a man in the middle, and an `openssl` experiment are in
+the [consumer README, 12.9](../service-consumer/README.md#qa-handshake-signing). More on the private key
+itself: [13.6](#qa-private-key).
 
 <!-- Library classes mentioned above, linked to their source at the versions this project builds with. -->
 
 [ConfigurationProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/context/properties/ConfigurationProperties.java
 [DataSourceProperties]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-jdbc/src/main/java/org/springframework/boot/jdbc/autoconfigure/DataSourceProperties.java
 [DecryptionException]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/exception/DecryptionException.java
-[DefaultSslManagerBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/DefaultSslManagerBundle.java
 [EnableEncryptablePropertiesBeanFactoryPostProcessor]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/configuration/EnableEncryptablePropertiesBeanFactoryPostProcessor.java
 [EncryptablePropertyDetector]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/EncryptablePropertyDetector.java
 [EncryptablePropertyResolver]: https://github.com/ulisesbocchio/jasypt-spring-boot/blob/jasypt-spring-boot-parent-4.0.4/jasypt-spring-boot/src/main/java/com/ulisesbocchio/jasyptspringboot/EncryptablePropertyResolver.java
 [Environment]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-core/src/main/java/org/springframework/core/env/Environment.java
-[HttpClient]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.net.http/share/classes/java/net/http/HttpClient.java
-[HttpClientSettings]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-http-client/src/main/java/org/springframework/boot/http/client/HttpClientSettings.java
-[KeyManagerFactory]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/KeyManagerFactory.java
-[KeyStore]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/java/security/KeyStore.java
 [LdapName]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.naming/share/classes/javax/naming/ldap/LdapName.java
 [PropertySource]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-core/src/main/java/org/springframework/core/env/PropertySource.java
 [RandomIvGenerator]: https://github.com/jasypt/jasypt/blob/jasypt-1.9.3/jasypt/src/main/java/org/jasypt/iv/RandomIvGenerator.java
 [RequiredArgsConstructor]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/RequiredArgsConstructor.java
 [ResourceAccessException]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/client/ResourceAccessException.java
-[RestClient]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/web/client/RestClient.java
 [Slf4j]: https://github.com/projectlombok/lombok/blob/v1.18.48/src/core/lombok/extern/slf4j/Slf4j.java
-[SslBundle]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/core/spring-boot/src/main/java/org/springframework/boot/ssl/SslBundle.java
-[SslConnectorCustomizer]: https://github.com/spring-projects/spring-boot/blob/v4.1.2/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/SslConnectorCustomizer.java
 [SSLContext]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLContext.java
 [SSLHandshakeException]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/SSLHandshakeException.java
 [StringEncryptor]: https://github.com/jasypt/jasypt/blob/jasypt-1.9.3/jasypt/src/main/java/org/jasypt/encryption/StringEncryptor.java
-[TrustManagerFactory]: https://github.com/openjdk/jdk/blob/jdk-27-ga/src/java.base/share/classes/javax/net/ssl/TrustManagerFactory.java
 [Value]: https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-beans/src/main/java/org/springframework/beans/factory/annotation/Value.java

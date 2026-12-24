@@ -17,7 +17,9 @@
 #
 # Demo only — use your organisation's PKI in production and never commit ca.key.
 
-set -euo pipefail
+set -Eeuo pipefail
+# openssl's progress output goes to /dev/null, and its errors with it: at least say where the script stopped
+trap 'echo "!! $(basename "$0") failed at line ${LINENO}" >&2' ERR
 
 KC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${KC_DIR}/.." && pwd)"

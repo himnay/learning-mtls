@@ -7,12 +7,14 @@ import com.auth0.jwk.JwkProviderBuilder;
 import com.auth0.jwk.NetworkException;
 import java.net.MalformedURLException;
 import java.net.URI;
+import java.net.URL;
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -26,7 +28,9 @@ import org.springframework.web.client.RestClientException;
  *   <li>jwks-rsa downloads that JWKS and caches each key by {@code kid};</li>
  *   <li>a {@code kid} not in the cache means the issuer may have rotated its keys: jwks-rsa downloads
  *       the JWKS again — but only as often as the rate limit allows, so a flood of made-up {@code kid}s
- *       cannot become a flood of requests to Keycloak.</li>
+ *       cannot become a flood of requests to Keycloak;</li>
+ *   <li>after {@code cacheTtl} everything is dropped and starts again at step 1, so a key the issuer has
+ *       removed stops working.</li>
  * </ol>
  */
 public class IssuerJwkProvider implements JwkProvider {
@@ -34,48 +38,71 @@ public class IssuerJwkProvider implements JwkProvider {
     private static final ParameterizedTypeReference<Map<String, Object>> JSON_OBJECT = new ParameterizedTypeReference<>() {};
 
     private final String issuer;
+    private final long cacheSize;
+    private final Duration cacheTtl;
+    private final long refreshesPerMinute;
+    private final Duration timeout;
     private final RestClient restClient;
-    private final Function<URI, JwkProvider> providerFactory;
-    private volatile JwkProvider delegate;
+    private volatile Keys keys;
 
     /**
-     * @param cacheSize        keys kept in memory
-     * @param cacheTtl         how long a key is trusted without asking the issuer again
-     * @param refreshesPerMinute JWKS downloads allowed per minute (cache misses beyond that fail fast)
+     * jwks-rsa's provider for the discovered JWKS, and when to replace it. Replacing the whole provider is
+     * deliberate: jwks-rsa 0.24.2 expires its cache entries, but behind them {@code UrlJwkProvider} keeps the
+     * last downloaded JWKS for good and would answer from that copy without asking the issuer.
      */
-    public IssuerJwkProvider(String issuer, RestClient restClient, long cacheSize, Duration cacheTtl, long refreshesPerMinute) {
-        this(issuer, restClient, jwksUri -> new JwkProviderBuilder(toUrl(jwksUri))
-                .cached(cacheSize, cacheTtl)
-                .rateLimited(refreshesPerMinute, 1, TimeUnit.MINUTES)
-                .timeouts(5_000, 5_000)
-                .build());
+    private record Keys(JwkProvider provider, long expiresAtNanos) {
+
+        boolean expired() {
+            return System.nanoTime() - expiresAtNanos >= 0;
+        }
     }
 
-    IssuerJwkProvider(String issuer, RestClient restClient, Function<URI, JwkProvider> providerFactory) {
+    /**
+     * @param cacheSize          keys kept in memory
+     * @param cacheTtl           how long a key is trusted without asking the issuer again
+     * @param refreshesPerMinute JWKS downloads allowed at once, and again spread over each following minute
+     *                           (cache misses beyond that fail fast)
+     * @param timeout            connect and read timeout of the discovery and JWKS downloads
+     */
+    public IssuerJwkProvider(String issuer, long cacheSize, Duration cacheTtl, long refreshesPerMinute, Duration timeout) {
         this.issuer = Objects.requireNonNull(issuer, "issuer");
-        this.restClient = Objects.requireNonNull(restClient, "restClient");
-        this.providerFactory = Objects.requireNonNull(providerFactory, "providerFactory");
+        this.cacheSize = cacheSize;
+        this.cacheTtl = cacheTtl;
+        this.refreshesPerMinute = refreshesPerMinute;
+        this.timeout = timeout;
+        this.restClient = restClient(timeout);
     }
 
     @Override
     public Jwk get(String kid) throws JwkException {
-        return delegate().get(kid);
+        return currentProvider().get(kid);
     }
 
-    private JwkProvider delegate() throws NetworkException {
-        JwkProvider provider = delegate;
-        if (provider == null) {
+    private JwkProvider currentProvider() throws NetworkException {
+        Keys current = keys;
+        if (current == null || current.expired()) {
             synchronized (this) {
-                if (delegate == null) {
-                    delegate = providerFactory.apply(discoverJwksUri());
+                current = keys;
+                if (current == null || current.expired()) {
+                    current = new Keys(jwksProvider(discoverJwksUri()), System.nanoTime() + cacheTtl.toNanos());
+                    keys = current;
                 }
-                provider = delegate;
             }
         }
-        return provider;
+        return current.provider();
     }
 
-    private URI discoverJwksUri() throws NetworkException {
+    private JwkProvider jwksProvider(URL jwksUri) {
+        int timeoutMillis = Math.toIntExact(timeout.toMillis());
+        return new JwkProviderBuilder(jwksUri)
+                .cached(cacheSize, cacheTtl)
+                // bucket size, then the time until one more download is allowed (not the number per minute)
+                .rateLimited(refreshesPerMinute, 60_000 / refreshesPerMinute, TimeUnit.MILLISECONDS)
+                .timeouts(timeoutMillis, timeoutMillis)
+                .build();
+    }
+
+    private URL discoverJwksUri() throws NetworkException {
         String location = issuer.replaceAll("/+$", "") + "/.well-known/openid-configuration";
         Map<String, Object> metadata;
         try {
@@ -87,17 +114,20 @@ public class IssuerJwkProvider implements JwkProvider {
             throw new NetworkException("OpenID configuration at " + location + " is for issuer "
                     + (metadata == null ? null : metadata.get("issuer")) + ", expected " + issuer, null);
         }
-        if (!(metadata.get("jwks_uri") instanceof String jwks)) {
+        if (!(metadata.get("jwks_uri") instanceof String jwksUri)) {
             throw new NetworkException("OpenID configuration at " + location + " has no jwks_uri", null);
         }
-        return URI.create(jwks);
+        try {
+            return URI.create(jwksUri).toURL();
+        } catch (IllegalArgumentException | MalformedURLException e) {
+            throw new NetworkException("OpenID configuration at " + location + " has a bad jwks_uri: " + jwksUri, e);
+        }
     }
 
-    private static java.net.URL toUrl(URI uri) {
-        try {
-            return uri.toURL();
-        } catch (MalformedURLException e) {
-            throw new IllegalArgumentException("Bad jwks_uri " + uri, e);
-        }
+    /** Built once: every JDK HttpClient has its own thread and sockets, too costly for one per failed call. */
+    private static RestClient restClient(Duration timeout) {
+        var requestFactory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(timeout).build());
+        requestFactory.setReadTimeout(timeout);
+        return RestClient.builder().requestFactory(requestFactory).build();
     }
 }

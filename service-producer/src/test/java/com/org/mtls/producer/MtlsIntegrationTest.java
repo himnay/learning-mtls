@@ -164,15 +164,20 @@ class MtlsIntegrationTest {
 
     @Test
     void tokenForAnotherAudienceIsUnauthorized() {
-        String token = ISSUER.token(KID, "insomnia-client", "service-consumer", "greetings.read");
-        assertStatus(greeting("allowed-client", "/api/v1/greetings/mtls", token), HttpStatus.UNAUTHORIZED);
+        // bound to the right certificate, so the audience is the only thing wrong with it
+        String token = ISSUER.boundToken(KID, "insomnia-client", "service-consumer", "greetings.read", thumbprint("allowed-client"));
+
+        HttpClientErrorException ex = assertStatus(greeting("allowed-client", "/api/v1/greetings/mtls", token), HttpStatus.UNAUTHORIZED);
+        assertThat(ex.getResponseHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE)).contains("aud claim is not valid");
     }
 
     @Test
     void tokenWithUnknownKidIsUnauthorized() {
         String token = ISSUER.sign("not-in-jwks", FakeIssuer.unpublishedKey(),
                 b -> b.withClaim("scope", "greetings.read").withAudience("service-producer"));
-        assertStatus(greeting("allowed-client", "/api/v1/greetings/mtls", token), HttpStatus.UNAUTHORIZED);
+
+        HttpClientErrorException ex = assertStatus(greeting("allowed-client", "/api/v1/greetings/mtls", token), HttpStatus.UNAUTHORIZED);
+        assertThat(ex.getResponseHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE)).contains("No signing key with kid");
     }
 
     @Test
@@ -183,11 +188,10 @@ class MtlsIntegrationTest {
 
     @Test
     void handshakeFailsWithoutClientCertificate() {
-        assertThatThrownBy(() -> client("no-client-cert")
-                        .get()
-                        .uri("/api/v1/greetings/{name}", "mtls")
-                        .retrieve()
-                        .toBodilessEntity())
+        // same URL, same truststore: only the client certificate makes the difference
+        assertThat(client("allowed-client").get().uri("/actuator/health").retrieve().toBodilessEntity().getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        assertThatThrownBy(() -> client("no-client-cert").get().uri("/actuator/health").retrieve().toBodilessEntity())
                 .isInstanceOf(ResourceAccessException.class);
     }
 

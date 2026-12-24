@@ -12,8 +12,8 @@ picture is in the [root README, section 20](../README.md#oauth2) and [20.10](../
 
 | Class | Does |
 |---|---|
-| `IssuerJwkProvider` | jwks-rsa `JwkProvider` for an OIDC issuer. First call: reads `<issuer>/.well-known/openid-configuration`, checks its `issuer`, takes `jwks_uri`. Then delegates to jwks-rsa: keys cached by `kid` (10 for 10 h by default); a `kid` not in the cache downloads the JWKS again, at most 10 times a minute |
-| `KidJwtDecoder` | `JwtDecoder`: decode header → `kid`, `alg` → key from the provider → java-jwt `Algorithm` chosen from the key type and `alg` (RS256/384/512, ES256/384/512) → `JWTVerifier` (signature, `iss`, `exp`/`nbf` ± 60 s, `exp` present) → `aud` check → Spring `Jwt` (header and payload parsed with Jackson 3) → the extra validator set with `setJwtValidator`, if any; its errors become a `JwtValidationException` (a `BadJwtException`, so `401`) |
+| `IssuerJwkProvider` | jwks-rsa `JwkProvider` for an OIDC issuer. First call: reads `<issuer>/.well-known/openid-configuration`, checks its `issuer`, takes `jwks_uri`. Then delegates to jwks-rsa: keys cached by `kid` (at most 10); a `kid` not in the cache downloads the JWKS again, 10 times at once and then once every 6 seconds. After 10 hours all keys are dropped and it starts over, so a key the issuer has removed stops working. Connect and read timeouts are 5 s |
+| `KidJwtDecoder` | `JwtDecoder`: decode header → `kid`, `alg` → key from the provider → java-jwt `Algorithm` chosen from the key type and `alg` (RS256/384/512, ES256/384/512) → `JWTVerifier` (signature, `iss`, `exp`/`nbf` ± 60 s, `exp` present) → `aud` check (at least one audience must be configured) → Spring `Jwt` (header and payload parsed with Jackson 3) → the extra validator set with `setJwtValidator`, if any; its errors become a `JwtValidationException` (a `BadJwtException`, so `401`) |
 | `CertificateBoundTokenValidator` | `OAuth2TokenValidator<Jwt>` for RFC 8705 §3: compares `cnf.x5t#S256` with base64url(SHA-256(DER)) of the client certificate. `forCurrentRequest(required)` takes the certificate Tomcat verified in the handshake: request attribute `jakarta.servlet.request.X509Certificate`, read through Spring's `RequestContextHolder`. With `required = true` a token without `cnf` is refused (service-producer); with `false` it passes (service-consumer). A bound token is always checked |
 
 ```java
@@ -23,7 +23,7 @@ JwtDecoder jwtDecoder(
         @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuer,
         @Value("${spring.security.oauth2.resourceserver.jwt.audiences}") List<String> audiences) {
     KidJwtDecoder decoder = KidJwtDecoder.forIssuer(issuer, audiences);
-    // RFC 8705. service-producer: mtls.require-certificate-bound-tokens (true); service-consumer: false
+    // RFC 8705. service-producer: mtls.require-certificate-bound-tokens (default true); service-consumer: false
     decoder.setJwtValidator(CertificateBoundTokenValidator.forCurrentRequest(true));
     return decoder;
 }
@@ -52,7 +52,7 @@ this works on the servlet stack, not in WebFlux.
 | … a bound token on a request without a client certificate | `401` `Access token is certificate-bound, but the request has no client certificate` |
 | … `cnf` that isn't an object or has no `x5t#S256` (e.g. only DPoP's `jkt`) | `401` `The cnf claim has no x5t#S256 certificate thumbprint` |
 | … no `cnf` at all, with `required = true` | `401` `Access token is not certificate-bound (no cnf claim); this resource accepts only RFC 8705 tokens` |
-| Discovery or JWKS download fails | `JwtException` (not `BadJwtException`) → `500`: a server problem, not a bad token |
+| Discovery or JWKS download fails or times out | `JwtException` (not `BadJwtException`) → `500`: a server problem, not a bad token |
 
 Scope checks are not done here: `SecurityConfig` in each service maps `scope` to `SCOPE_*`
 authorities and answers `403` when one is missing.
@@ -91,6 +91,8 @@ certificates (no keys): all the validator needs.
 | `validTokenBecomesSpringJwt` | headers, `azp`, `scope`, `aud` list, `Instant` times |
 | `jwksIsDownloadedOnceAndCached` | two tokens → one JWKS download |
 | `rotatedKeyIsPickedUpByRefetchingJwks` | new `kid` → second download → accepted |
+| `keyRemovedFromTheJwksIsRejectedOnceTheCacheTtlHasPassed` | key unpublished by the issuer → its tokens → `401` after the TTL |
+| `refreshLimitIsPerMinuteAndNotOneRefillPerMinute` | limit 60 used up by made-up `kid`s → one second later a real key loads again |
 | `unknownKidsDoNotHammerTheJwksEndpoint` | 30 made-up `kid`s → at most `limit + 1` downloads |
 | `publishedKidWithWrongPrivateKeyFailsSignatureCheck` | right `kid`, wrong key → `401` |
 | `tokenWithoutKidIsRejected` | |
@@ -102,6 +104,8 @@ certificates (no keys): all the validator needs.
 | `tokenWithoutExpIsRejected` | |
 | `encryptionKeyIsNeverUsedForSignatures` | `use: enc` key |
 | `unreachableIssuerIsAServerSideError` | `JwtException`, not `BadJwtException` |
+| `issuerThatAcceptsTheConnectionButNeverAnswersTimesOut` | the same, within the timeout |
+| `decoderWithoutAnAudienceIsRefused` | empty audience list → `IllegalArgumentException` at startup |
 | `certificateBoundTokenPassesTheExtraValidatorOnItsCertificate` | bound token + its certificate → accepted; the validator sees `cnf` as a `Map` |
 | `extraValidatorFailureIsABadJwtWithItsDescription` | `JwtValidationException`, a `BadJwtException`, with the validator's description |
 | `extraValidatorRunsOnlyAfterTheSignatureIsVerified` | forged signature → rejected before the validator runs |

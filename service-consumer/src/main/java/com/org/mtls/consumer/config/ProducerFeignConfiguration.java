@@ -5,6 +5,7 @@ import feign.Request;
 import feign.RequestInterceptor;
 import feign.http2client.Http2Client;
 import org.springframework.boot.http.client.HttpClientSettings;
+import org.springframework.boot.http.client.HttpRedirects;
 import org.springframework.boot.http.client.JdkHttpClientBuilder;
 import org.springframework.boot.ssl.SslBundles;
 import org.springframework.context.annotation.Bean;
@@ -24,19 +25,27 @@ public class ProducerFeignConfiguration {
      * certificate presented during the handshake, and its truststore validates the producer's
      * server certificate (hostname verification stays on). Only the connect timeout is set here —
      * the JDK HttpClient has no client-wide read timeout.
+     *
+     * <p>Redirects are not followed: the producer sends none, and following one could leave mTLS altogether.
+     * A redirect to {@code http://} would let an unauthenticated server answer in the producer's place.
      */
     @Bean
     Client producerFeignClient(SslBundles sslBundles, ProducerClientProperties properties) {
         HttpClientSettings settings = HttpClientSettings.ofSslBundle(sslBundles.getBundle(properties.sslBundle()))
-                .withConnectTimeout(properties.timeout());
+                .withConnectTimeout(properties.timeout())
+                .withRedirects(HttpRedirects.DONT_FOLLOW);
 
         return new Http2Client(new JdkHttpClientBuilder().build(settings));
     }
 
-    /** Feign passes these to every call; the read timeout becomes the JDK request timeout. */
+    /**
+     * Feign passes these to every call; the read timeout becomes the JDK request timeout. Connect timeout and
+     * redirects repeat the client's own settings: if they differ, Feign's Http2Client silently replaces the
+     * client above with a copy built from these options.
+     */
     @Bean
     Request.Options producerFeignOptions(ProducerClientProperties properties) {
-        return new Request.Options(properties.timeout(), properties.timeout(), true);
+        return new Request.Options(properties.timeout(), properties.timeout(), false);
     }
 
     /**

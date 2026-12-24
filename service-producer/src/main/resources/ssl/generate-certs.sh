@@ -18,7 +18,9 @@
 # Excluded from the packaged jar (maven-jar-plugin). Demo only — use your organisation's PKI
 # (Vault PKI, cert-manager, AWS Private CA, ...) in production and never commit ca.key.
 
-set -euo pipefail
+set -Eeuo pipefail
+# openssl's progress output goes to /dev/null, and its errors with it: at least say where the script stopped
+trap 'echo "!! $(basename "$0") failed at line ${LINENO}" >&2' ERR
 
 SSL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$(cd "${SSL_DIR}/../../../.." && pwd)"       # ssl -> resources -> main -> src -> module
@@ -42,7 +44,7 @@ if [[ ! -f ca.key || ! -f ca.crt ]]; then
     -subj "/CN=mTLS Demo Root CA/O=com.org" \
     -addext "basicConstraints=critical,CA:TRUE" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
-  echo "!! New CA — also run service-consumer/src/main/resources/ssl/generate-certs.sh"
+  echo "!! New CA — also run service-consumer/src/main/resources/ssl/generate-certs.sh and keycloak/generate-certs.sh"
 else
   echo ">> Reusing shared root CA ${CA_DIR}/ca.crt"
 fi

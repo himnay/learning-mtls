@@ -2,11 +2,17 @@ package com.org.mtls.consumer.config;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.org.mtls.consumer.client.ProducerClient;
+import com.org.mtls.consumer.dto.Greeting;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsExchange;
 import com.sun.net.httpserver.HttpsParameters;
 import com.sun.net.httpserver.HttpsServer;
+import feign.FeignException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -17,6 +23,7 @@ import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import javax.net.ssl.KeyManagerFactory;
@@ -35,27 +42,32 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * RFC 8705 on the client side: the whole consumer context, with a fake of Keycloak's mTLS token endpoint
- * (JDK {@link HttpsServer} that requires a client certificate). Checks that the token request authenticates
- * with {@code tls_client_auth} and nothing else, using the certificate of the SSL bundle the Feign client uses.
+ * RFC 8705 on the client side: the whole consumer context against one JDK {@link HttpsServer} that requires a
+ * client certificate and plays both Keycloak's mTLS token endpoint and service-producer. Checks that the token
+ * request authenticates with {@code tls_client_auth} and nothing else, and that the Feign call then presents
+ * the same certificate together with that token.
  */
 @SpringBootTest
 class MtlsTokenRequestTest {
 
-    private static final FakeMtlsTokenEndpoint KEYCLOAK = FakeMtlsTokenEndpoint.start();
+    private static final FakeMtlsServer SERVER = FakeMtlsServer.start();
 
     @DynamicPropertySource
-    static void mtlsTokenEndpoint(DynamicPropertyRegistry registry) {
-        registry.add("oauth.mtls-token-uri", KEYCLOAK::tokenUri);
+    static void fakeKeycloakAndProducer(DynamicPropertyRegistry registry) {
+        registry.add("oauth.mtls-token-uri", () -> SERVER.url() + "/token");
+        registry.add("clients.producer.base-url", SERVER::url);
     }
 
     @AfterAll
-    static void stopKeycloak() {
-        KEYCLOAK.stop();
+    static void stopServer() {
+        SERVER.stop();
     }
 
     @Autowired
     private OAuth2AuthorizedClientManager authorizedClientManager;
+
+    @Autowired
+    private ProducerClient producerClient;
 
     @Autowired
     private SslBundles sslBundles;
@@ -71,9 +83,9 @@ class MtlsTokenRequestTest {
                 .build());
 
         assertThat(authorized).isNotNull();
-        assertThat(authorized.getAccessToken().getTokenValue()).isEqualTo(FakeMtlsTokenEndpoint.ACCESS_TOKEN);
+        assertThat(authorized.getAccessToken().getTokenValue()).isEqualTo(FakeMtlsServer.ACCESS_TOKEN);
 
-        TokenRequest request = KEYCLOAK.lastRequest();
+        TokenRequest request = SERVER.lastTokenRequest();
         // the certificate Keycloak binds the token to is the one Feign presents to the producer
         assertThat(request.clientCertificate()).isEqualTo(certificateOf(properties.sslBundle()));
         assertThat(request.clientCertificate().getSubjectX500Principal().getName()).isEqualTo("O=com.org,CN=service-consumer");
@@ -85,6 +97,38 @@ class MtlsTokenRequestTest {
         assertThat(request.authorization()).as("no client_secret_basic header").isNull();
     }
 
+    @Test
+    void producerCallPresentsTheSameCertificateAndTheTokenBoundToIt() throws GeneralSecurityException {
+        Greeting greeting = producerClient.fetchGreeting("mtls", "en");
+
+        assertThat(greeting.message()).isEqualTo("Hello, mtls!");
+        ProducerRequest request = SERVER.lastProducerRequest();
+        assertThat(request.clientCertificate()).isEqualTo(certificateOf(properties.sslBundle()));
+        assertThat(request.authorization()).isEqualTo("Bearer " + FakeMtlsServer.ACCESS_TOKEN);
+    }
+
+    @Test
+    void redirectFromTheProducerIsNotFollowed() throws IOException {
+        // following it would let a plain-HTTP server answer in the producer's place
+        AtomicInteger plainHttpRequests = new AtomicInteger();
+        HttpServer elsewhere = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        elsewhere.createContext("/", exchange -> {
+            plainHttpRequests.incrementAndGet();
+            FakeMtlsServer.respondJson(exchange, 200, "{}");
+        });
+        elsewhere.start();
+        try {
+            SERVER.redirectProducerCallsTo("http://127.0.0.1:" + elsewhere.getAddress().getPort() + "/");
+
+            assertThatThrownBy(() -> producerClient.fetchGreeting("mtls", "en"))
+                    .isInstanceOfSatisfying(FeignException.class, e -> assertThat(e.status()).isEqualTo(302));
+            assertThat(plainHttpRequests).hasValue(0);
+        } finally {
+            SERVER.redirectProducerCallsTo(null);
+            elsewhere.stop(0);
+        }
+    }
+
     private X509Certificate certificateOf(String bundle) throws GeneralSecurityException {
         KeyStore keyStore = sslBundles.getBundle(bundle).getStores().getKeyStore();
         String alias = sslBundles.getBundle(bundle).getKey().getAlias();
@@ -93,19 +137,23 @@ class MtlsTokenRequestTest {
 
     record TokenRequest(X509Certificate clientCertificate, Map<String, String> form, String authorization) {}
 
-    /** Keycloak's :8543 in miniature: HTTPS, a client certificate is required, every POST gets a token. */
-    private static final class FakeMtlsTokenEndpoint {
+    record ProducerRequest(X509Certificate clientCertificate, String authorization) {}
+
+    /** Keycloak's :8543 and the producer's :8443 in miniature: HTTPS that requires a client certificate. */
+    private static final class FakeMtlsServer {
 
         static final String ACCESS_TOKEN = "token-bound-to-the-client-certificate";
 
         private final HttpsServer server;
-        private final AtomicReference<TokenRequest> lastRequest = new AtomicReference<>();
+        private final AtomicReference<TokenRequest> lastTokenRequest = new AtomicReference<>();
+        private final AtomicReference<ProducerRequest> lastProducerRequest = new AtomicReference<>();
+        private volatile String redirectTarget;
 
-        private FakeMtlsTokenEndpoint(HttpsServer server) {
+        private FakeMtlsServer(HttpsServer server) {
             this.server = server;
         }
 
-        static FakeMtlsTokenEndpoint start() {
+        static FakeMtlsServer start() {
             try {
                 // Server identity: the consumer's own keystore (SAN 127.0.0.1, serverAuth). Trust: the demo CA.
                 SSLContext tls = SSLContext.getInstance("TLS");
@@ -119,10 +167,11 @@ class MtlsTokenRequestTest {
                         params.setSSLParameters(ssl);
                     }
                 });
-                FakeMtlsTokenEndpoint endpoint = new FakeMtlsTokenEndpoint(server);
-                server.createContext("/token", endpoint::token);
+                FakeMtlsServer fake = new FakeMtlsServer(server);
+                server.createContext("/token", fake::token);
+                server.createContext("/api/v1/greetings/", fake::greeting);
                 server.start();
-                return endpoint;
+                return fake;
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             } catch (GeneralSecurityException e) {
@@ -130,29 +179,58 @@ class MtlsTokenRequestTest {
             }
         }
 
-        String tokenUri() {
-            return "https://127.0.0.1:" + server.getAddress().getPort() + "/token";
+        String url() {
+            return "https://127.0.0.1:" + server.getAddress().getPort();
         }
 
-        TokenRequest lastRequest() {
-            return lastRequest.get();
+        TokenRequest lastTokenRequest() {
+            return lastTokenRequest.get();
+        }
+
+        ProducerRequest lastProducerRequest() {
+            return lastProducerRequest.get();
+        }
+
+        /** Answer producer calls with a 302 to this URL; {@code null}: with a greeting. */
+        void redirectProducerCallsTo(String url) {
+            redirectTarget = url;
         }
 
         void stop() {
             server.stop(0);
         }
 
-        private void token(com.sun.net.httpserver.HttpExchange exchange) throws IOException {
-            try (exchange) {
-                var client = (X509Certificate) ((HttpsExchange) exchange).getSSLSession().getPeerCertificates()[0];
-                String body = new String(exchange.getRequestBody().readAllBytes(), UTF_8);
-                lastRequest.set(new TokenRequest(client, form(body), exchange.getRequestHeaders().getFirst("Authorization")));
+        private void token(HttpExchange exchange) throws IOException {
+            String body = new String(exchange.getRequestBody().readAllBytes(), UTF_8);
+            lastTokenRequest.set(new TokenRequest(clientCertificate(exchange), form(body), authorization(exchange)));
+            respondJson(exchange, 200, "{\"access_token\":\"" + ACCESS_TOKEN + "\",\"token_type\":\"Bearer\","
+                    + "\"expires_in\":300,\"scope\":\"greetings.read\"}");
+        }
 
-                byte[] json = ("{\"access_token\":\"" + ACCESS_TOKEN + "\",\"token_type\":\"Bearer\","
-                        + "\"expires_in\":300,\"scope\":\"greetings.read\"}").getBytes(UTF_8);
+        private void greeting(HttpExchange exchange) throws IOException {
+            lastProducerRequest.set(new ProducerRequest(clientCertificate(exchange), authorization(exchange)));
+            if (redirectTarget != null) {
+                exchange.getResponseHeaders().set("Location", redirectTarget);
+                respondJson(exchange, 302, "{}");
+                return;
+            }
+            respondJson(exchange, 200, "{\"message\":\"Hello, mtls!\",\"language\":\"en\"}");
+        }
+
+        private static X509Certificate clientCertificate(HttpExchange exchange) throws IOException {
+            return (X509Certificate) ((HttpsExchange) exchange).getSSLSession().getPeerCertificates()[0];
+        }
+
+        private static String authorization(HttpExchange exchange) {
+            return exchange.getRequestHeaders().getFirst("Authorization");
+        }
+
+        static void respondJson(HttpExchange exchange, int status, String json) throws IOException {
+            try (exchange) {
+                byte[] body = json.getBytes(UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, json.length);
-                exchange.getResponseBody().write(json);
+                exchange.sendResponseHeaders(status, body.length);
+                exchange.getResponseBody().write(body);
             }
         }
 

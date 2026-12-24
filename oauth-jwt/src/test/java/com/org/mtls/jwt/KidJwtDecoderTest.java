@@ -2,10 +2,14 @@ package com.org.mtls.jwt;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.auth0.jwt.JWT;
 import com.auth0.jwt.algorithms.Algorithm;
 import com.org.mtls.jwt.testing.FakeIssuer;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.security.KeyPair;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.RSAPrivateKey;
@@ -25,11 +29,11 @@ import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.JwtValidationException;
-import org.springframework.web.client.RestClient;
 
 class KidJwtDecoderTest {
 
     private static final long REFRESHES_PER_MINUTE = 3;
+    private static final Duration TIMEOUT = Duration.ofSeconds(1);
 
     private FakeIssuer issuer;
     private String kid;
@@ -54,7 +58,7 @@ class KidJwtDecoderTest {
             @Override public Clock withZone(ZoneId zone) { return this; }
             @Override public Instant instant() { return now.get(); }
         };
-        IssuerJwkProvider keys = new IssuerJwkProvider(issuerUri, RestClient.create(), 10, Duration.ofHours(1), REFRESHES_PER_MINUTE);
+        IssuerJwkProvider keys = new IssuerJwkProvider(issuerUri, 10, Duration.ofHours(1), REFRESHES_PER_MINUTE, TIMEOUT);
         return new KidJwtDecoder(issuerUri, List.of("service-producer"), keys, Duration.ofSeconds(60), clock);
     }
 
@@ -87,6 +91,39 @@ class KidJwtDecoderTest {
 
         assertThat(jwt.getHeaders()).containsEntry("kid", rotated);
         assertThat(issuer.jwksRequests()).isEqualTo(2);
+    }
+
+    @Test
+    void keyRemovedFromTheJwksIsRejectedOnceTheCacheTtlHasPassed() throws InterruptedException {
+        Duration cacheTtl = Duration.ofMillis(500);
+        KidJwtDecoder shortTtl = new KidJwtDecoder(issuer.issuer(), List.of("service-producer"),
+                new IssuerJwkProvider(issuer.issuer(), 10, cacheTtl, 10, TIMEOUT), Duration.ofSeconds(60), Clock.systemUTC());
+        String token = issuer.token(kid, "a", "service-producer", "greetings.read");
+        assertThat(shortTtl.decode(token)).isNotNull();
+
+        issuer.unpublish(kid);   // e.g. an administrator disabled a leaked signing key
+        issuer.publishNewKey();
+        Thread.sleep(cacheTtl.plusMillis(100));
+
+        assertThatThrownBy(() -> shortTtl.decode(token))
+                .isInstanceOf(BadJwtException.class)
+                .hasMessageContaining("No signing key with kid");
+    }
+
+    @Test
+    void refreshLimitIsPerMinuteAndNotOneRefillPerMinute() throws InterruptedException {
+        // 60 a minute = one more download allowed every second
+        KidJwtDecoder sixtyPerMinute = new KidJwtDecoder(issuer.issuer(), List.of("service-producer"),
+                new IssuerJwkProvider(issuer.issuer(), 10, Duration.ofHours(1), 60, TIMEOUT), Duration.ofSeconds(60), Clock.systemUTC());
+        KeyPair attacker = FakeIssuer.unpublishedKey();
+        for (int i = 0; i < 100; i++) {
+            String forged = issuer.sign("made-up-" + i, attacker, b -> b.withAudience("service-producer"));
+            assertThatThrownBy(() -> sixtyPerMinute.decode(forged)).isInstanceOf(BadJwtException.class);
+        }
+
+        Thread.sleep(1_100);
+
+        assertThat(sixtyPerMinute.decode(issuer.token(kid, "a", "service-producer", "greetings.read"))).isNotNull();
     }
 
     @Test
@@ -142,7 +179,8 @@ class KidJwtDecoderTest {
                 ("{\"iss\":\"" + issuer.issuer() + "\",\"aud\":\"service-producer\",\"exp\":4102444800}").getBytes());
 
         assertThatThrownBy(() -> decoder.decode(header + "." + body + "."))
-                .isInstanceOf(BadJwtException.class);
+                .isInstanceOf(BadJwtException.class)
+                .hasMessageContaining("alg none");
     }
 
     @Test
@@ -212,6 +250,27 @@ class KidJwtDecoderTest {
                 .isInstanceOf(JwtException.class)
                 .isNotInstanceOf(BadJwtException.class)
                 .hasMessageContaining("Unable to download");
+    }
+
+    @Test
+    void issuerThatAcceptsTheConnectionButNeverAnswersTimesOut() throws Exception {
+        String token = issuer.token(kid, "a", "service-producer", "greetings.read");
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            KidJwtDecoder stalled = KidJwtDecoder.forIssuer(
+                    "http://127.0.0.1:" + silent.getLocalPort() + "/realms/mtls-demo", List.of("service-producer"));
+
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThatThrownBy(() -> stalled.decode(token))
+                    .isInstanceOf(JwtException.class)
+                    .isNotInstanceOf(BadJwtException.class));
+        }
+    }
+
+    @Test
+    void decoderWithoutAnAudienceIsRefused() {
+        // an empty audience list would silently accept tokens issued for any other API
+        assertThatThrownBy(() -> KidJwtDecoder.forIssuer(issuer.issuer(), List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("audience");
     }
 
     @Test
