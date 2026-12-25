@@ -1,0 +1,11 @@
+sequenceDiagram
+    participant C as Client, no keystore
+    participant S as Server, with keystore
+    C->>S: ClientHello + ephemeral public key
+    S-->>C: ServerHello + ephemeral public key
+    Note over C,S: both derive the same session keys
+    S-->>C: Certificate chain
+    S-->>C: CertificateVerify, signed with the server's private key
+    S-->>C: Finished
+    Note over C: TRUSTSTORE: does the chain end at a trusted CA?<br/>does the SAN cover the host?
+    C->>S: Finished, then the encrypted HTTP request

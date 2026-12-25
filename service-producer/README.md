@@ -67,25 +67,7 @@ scope `greetings.read`, checked by Spring Security ([4.2](#layers-of-checks)). T
 that certificate's SHA-256 thumbprint, so a copied token fails with any other certificate
 ([root README, 20.10](../README.md#oauth2-rfc8705)).
 
-```mermaid
-sequenceDiagram
-    participant C as service-consumer
-    participant T as Tomcat (TLS)
-    participant F as ClientCertificateFilter
-    participant S as Spring Security
-    participant G as GreetingController
-
-    C->>T: TLS handshake with its client certificate
-    Note over T: signed by the demo CA? no → handshake aborted
-    C->>T: GET /api/v1/greetings/himansu?lang=fr + token
-    T->>F: decrypted request + client certificate
-    Note over F: CN on the allow-list? no → 403
-    F->>S: request
-    Note over S: token valid and bound to this certificate? no → 401<br/>scope greetings.read? no → 403
-    S->>G: request
-    Note over G: read the 'fr' template from PostgreSQL
-    G-->>C: 200 greeting
-```
+<img src="images/diagrams/readme-01-what-this-service-does.jpg" width="1000" alt="What this service does">
 
 The handshake itself, message by message, is in the [root README, 10.5](../README.md#the-mtls-handshake).
 
@@ -222,20 +204,7 @@ Spring Boot itself has no built-in property decryption; `jasypt-spring-boot-star
 into the [`Environment`][Environment] so decryption is transparent to every consumer of a property
 ([`@Value`][Value], [`@ConfigurationProperties`][ConfigurationProperties], auto-configuration).
 
-```mermaid
-sequenceDiagram
-    participant J as Jasypt starter
-    participant E as Spring Environment
-    participant X as StringEncryptor
-    participant D as DataSourceProperties
-    J->>E: before any bean exists: wrap every PropertySource
-    D->>E: getProperty("spring.datasource.password")
-    Note over E: value looks like ENC(…)?
-    E->>X: decrypt("NO0t…")
-    X-->>E: "mtls_s3cret"
-    E-->>D: "mtls_s3cret" (cached, in memory only)
-    D->>D: open the JDBC pool, Flyway migrates
-```
+<img src="images/diagrams/readme-02-how-decryption-works-at-startup.jpg" width="1000" alt="How decryption works at startup">
 
 1. **Auto-configuration** — the starter registers
    [`EnableEncryptablePropertiesBeanFactoryPostProcessor`][EnableEncryptablePropertiesBeanFactoryPostProcessor], which runs before any application bean

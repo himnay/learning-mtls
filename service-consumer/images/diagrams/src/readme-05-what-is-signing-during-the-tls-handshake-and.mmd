@@ -1,0 +1,5 @@
+flowchart LR
+    CAK["CA private key<br/>kept offline"] -- "signs once, at issuance" --> CERT["service certificate<br/>public key + CN + SAN"]
+    SK["service private key<br/>in the keystore"] -- "signs in every handshake" --> CV["CertificateVerify<br/>signature over the transcript"]
+    CERT --> P1["peer checks the CA signature with the CA certificate<br/>from its truststore: this public key belongs to this CN"]
+    CV --> P2["peer checks the CertificateVerify signature with the public key<br/>from the certificate: the sender holds the private key"]

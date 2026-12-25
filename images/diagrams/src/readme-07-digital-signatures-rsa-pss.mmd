@@ -1,0 +1,9 @@
+sequenceDiagram
+    participant S as Signer (holds private key)
+    participant V as Verifier (has public key from certificate)
+    S->>S: h = SHA-256(message)
+    S->>S: sig = RSA-PSS-Sign(privateKey, h, random salt)
+    S->>V: message + sig
+    V->>V: h' = SHA-256(message)
+    V->>V: RSA-PSS-Verify(publicKey, h', sig)
+    Note over V: valid → signer owns the key AND message unchanged

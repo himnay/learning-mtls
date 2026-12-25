@@ -1,0 +1,29 @@
+sequenceDiagram
+    participant C as curl / Insomnia
+    participant P as service-producer :8443
+    rect rgba(100,150,255,0.15)
+    Note over C,P: 3 · Transport — TCP handshake (kernels)
+    C->>P: SYN
+    P->>C: SYN-ACK
+    C->>P: ACK
+    end
+    rect rgba(255,170,60,0.15)
+    Note over C,P: 4 · Application — TLS 1.3 handshake
+    C->>P: ClientHello (1,564 B · SNI localhost · key shares)
+    P->>C: ServerHello (122 B · x25519, about 1.2 KB with X25519MLKEM768)
+    P->>C: {EncryptedExtensions, CertificateRequest, Certificate, CertificateVerify, Finished} (3,030 B)
+    C->>P: {Certificate, CertificateVerify, Finished} (2,559 + 264 + 52 B)
+    P->>C: {NewSessionTicket} (2,480 B)
+    end
+    rect rgba(80,200,120,0.15)
+    Note over C,P: 4 · Application — HTTP inside TLS
+    C->>P: {GET /api/v1/greetings/himansu?lang=fr} (110 B)
+    P->>C: {HTTP/1.1 200 + JSON} (260 B)
+    end
+    rect rgba(160,160,160,0.15)
+    Note over C,P: Close — TLS first, then TCP (ACKs omitted)
+    C->>P: {close_notify}
+    P->>C: {close_notify}
+    C->>P: FIN
+    P->>C: FIN
+    end

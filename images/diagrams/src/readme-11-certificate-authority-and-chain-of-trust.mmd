@@ -1,0 +1,7 @@
+flowchart TB
+    ROOT["🏛️ mTLS Demo Root CA<br/>self-signed · RSA-4096 · CA:TRUE<br/>SHA-256 fp 86:1A:4B:…:B3:82"]
+    ROOT -- "signs" --> PROD["service-producer<br/>CA:FALSE · serverAuth, clientAuth"]
+    ROOT -- "signs" --> CONS["service-consumer<br/>CA:FALSE · serverAuth, clientAuth"]
+    ROOT -- "signs" --> UNK["service-unknown<br/>CA:FALSE · (negative test)"]
+    TS1["producer truststore.p12"] -. "trusts" .-> ROOT
+    TS2["consumer truststore.p12"] -. "trusts" .-> ROOT

@@ -1,0 +1,11 @@
+flowchart TB
+    HTTP["HTTP/1.1 — GET /api/v1/greetings/…"]
+    subgraph TLS ["TLS 1.3"]
+        HS["Handshake protocol<br/>negotiate version, suite, keys · authenticate peers"]
+        AL["Alert protocol<br/>errors / close_notify"]
+        REC["Record protocol<br/>fragment · AEAD encrypt (AES-256-GCM) · sequence numbers"]
+        HS --> REC
+        AL --> REC
+    end
+    TCP["TCP :8443"]
+    HTTP --> REC --> TCP

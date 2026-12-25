@@ -1,0 +1,21 @@
+sequenceDiagram
+    participant U as curl
+    participant T as service-consumer<br/>Tomcat :9443
+    participant F as service-consumer<br/>Feign + HttpClient
+    participant P as service-producer :8443
+    U->>T: TLS handshake
+    Note over T: KEYSTORE: send certificate, sign the handshake
+    U->>T: GET /api/v1/hello/himansu + token
+    Note over T: token valid, scope hello.read?
+    T->>F: ProducerClient.fetchGreeting(himansu, fr)
+    Note over F: own token: cached, or fetched from Keycloak :8543<br/>over a handshake like the one below
+    opt no open connection to the producer
+        F->>P: TLS handshake starts
+        P-->>F: certificate + CertificateRequest
+        Note over F: TRUSTSTORE: check the producer's certificate<br/>KEYSTORE: send ours, sign the handshake
+        F->>P: certificate + signature
+    end
+    F->>P: GET /api/v1/greetings/himansu + token
+    P-->>F: 200 greeting
+    F-->>T: Greeting
+    T-->>U: 200 HelloResponse

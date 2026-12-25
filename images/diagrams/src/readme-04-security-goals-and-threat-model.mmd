@@ -1,0 +1,17 @@
+flowchart TD
+    subgraph untrusted ["Untrusted network"]
+        ATT(["Attacker:<br/>sniff · modify · impersonate"])
+    end
+    subgraph c ["service-consumer"]
+        CK["keystore<br/>(private key)"]
+        CT["truststore<br/>(CA)"]
+    end
+    subgraph p ["service-producer"]
+        PK["keystore<br/>(private key)"]
+        PT["truststore<br/>(CA)"]
+        F["CN allow-list"]
+        J["Jasypt master key<br/>(env var)"]
+    end
+    c <-- "TLS 1.3 tunnel" --> p
+    ATT -. "sees only ciphertext" .-> c
+    p -- "JDBC" --> DB[("PostgreSQL")]

@@ -1,0 +1,11 @@
+sequenceDiagram
+    participant C as Consumer
+    participant P as Producer
+    C->>C: random a → public A = a·G (X25519)
+    P->>P: random b → public B = b·G
+    C->>P: key_share A (ClientHello)
+    P->>C: key_share B (ServerHello)
+    C->>C: secret = a·B
+    P->>P: secret = b·A
+    Note over C,P: a·B = a·b·G = b·A → same shared secret<br/>attacker sees only A and B<br/>and can't compute it
+    Note over C,P: a and b are discarded after the handshake

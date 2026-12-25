@@ -1,0 +1,8 @@
+flowchart TD
+    user["Browser / curl"] -- "HTTPS (one-way TLS)<br/>+ Bearer token, scope hello.read" --> consumer
+    subgraph consumer ["service-consumer :9443"]
+        hc[HelloController] --> pc["ProducerClient<br/>@FeignClient"] --> rc["Feign Http2Client → JDK HttpClient<br/>SSL bundle: service-consumer"]
+    end
+    pc -.->|"client credentials, mTLS client auth (RFC 8705)<br/>token bound to the cert, cached until shortly before expiry"| kc["Keycloak :8543 (HTTPS + client cert)<br/>realm mtls-demo"]
+    rc -- "HTTPS + client cert CN=service-consumer<br/>+ Bearer token bound to that cert, scope greetings.read<br/>verifies server cert against truststore" --> producer["service-producer :8443<br/>client-auth=need"]
+    producer --> db[(PostgreSQL)]

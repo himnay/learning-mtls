@@ -1,0 +1,11 @@
+flowchart LR
+    subgraph shared ["certs/out (git-ignored)"]
+        CA["ca.key + ca.crt<br/>mTLS Demo Root CA"]
+    end
+    PS["service-producer/…/ssl/generate-certs.sh"] -- "create CA if missing,<br/>sign leaf certs" --> CA
+    CS["service-consumer/…/ssl/generate-certs.sh"] -- "create CA if missing,<br/>sign leaf cert" --> CA
+    PS --> P1["main: service-producer-keystore.p12<br/>main: truststore.p12"]
+    PS --> P2["test: service-consumer-keystore.p12<br/>test: service-unknown-keystore.p12"]
+    CS --> C1["main: service-consumer-keystore.p12<br/>main: truststore.p12"]
+    KS["keycloak/generate-certs.sh"] -- "reuse CA (never creates it),<br/>sign leaf cert" --> CA
+    KS --> K1["keycloak/tls: keycloak-keystore.p12<br/>keycloak/tls: truststore.p12"]

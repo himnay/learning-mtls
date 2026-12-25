@@ -1,0 +1,6 @@
+flowchart TD
+    Y["application.yml<br/>spring.ssl.bundle.jks.service-consumer"] --> R["1. SslAutoConfiguration registers the bundle<br/>in SslBundles (files not read yet)"]
+    R --> T["2. Tomcat is created: SslConnectorCustomizer<br/>calls getKeyStore() and getTrustStore()<br/>both .p12 files read here, once"]
+    T --> F["3. Token client and Feign client are created:<br/>each calls bundle.createSslContext()<br/>two SSLContexts for outbound calls"]
+    F --> S["4. Tomcat starts and builds its own SSLContext<br/>from the KeyStore objects it was given"]
+    S --> D["Started ConsumerApplication"]

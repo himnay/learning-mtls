@@ -1,0 +1,8 @@
+flowchart LR
+    KEY["service.key<br/>PEM · PKCS#8"] --> P12["service-keystore.p12<br/>PKCS#12"]
+    CRT["service.crt<br/>PEM · X.509"] --> P12
+    CA["ca.crt<br/>PEM"] --> P12
+    CA --> TS["truststore.p12"]
+    P12 -- "openssl pkcs12 -nokeys" --> CRT
+    P12 -- "openssl pkcs12 -nocerts -nodes" --> KEY
+    CRT <-- "openssl x509 -outform DER/PEM" --> DER["service.der<br/>DER"]

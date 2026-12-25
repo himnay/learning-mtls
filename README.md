@@ -93,15 +93,7 @@ so the producer rejects a copy of the token sent with any other certificate ([20
 
 Just want to run it? Jump to [Quick start](#quick-start).
 
-```mermaid
-flowchart LR
-    curl -- "HTTPS (one-way TLS)<br/>Bearer token · hello.read" --> C["service-consumer<br/>:9443"]
-    C -- "mTLS · TLS 1.3<br/>client cert CN=service-consumer<br/>Bearer token · greetings.read" --> P["service-producer<br/>:8443 · client-auth=need"]
-    P -- "JDBC · password = ENC(...)" --> DB[("PostgreSQL 19<br/>:5434")]
-    curl -. "client_credentials" .-> K["Keycloak 26.8 · realm mtls-demo<br/>:8180 HTTP · :8543 HTTPS + client cert"]
-    C -. "client_credentials over mTLS (:8543)<br/>token bound to its cert<br/>+ JWKS by kid" .-> K
-    P -. "JWKS by kid" .-> K
-```
+<img src="images/diagrams/readme-01-overview.jpg" width="689" alt="Overview">
 
 <a id="mtls-in-one-picture"></a>
 ### <span style="color:hsl(200,80%,55%)">1.1 mTLS in one picture</span>
@@ -109,32 +101,7 @@ flowchart LR
 The whole project is one story in three parts. A CA gives each service a certificate, each service
 loads its stores at startup, and then a greeting travels through both APIs:
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant CA as Demo root CA
-    participant U as curl / Insomnia
-    participant C as service-consumer :9443
-    participant P as service-producer :8443
-
-    Note over CA,P: Build time: generate-certs.sh
-    CA->>C: certificate CN=service-consumer, signed by the CA, plus ca.crt
-    CA->>P: certificate CN=service-producer, signed by the CA, plus ca.crt
-
-    Note over C,P: Startup
-    C->>C: load keystore (who am I?) and truststore (whom do I trust?)
-    P->>P: load keystore and truststore, client-auth: need
-
-    Note over U,P: One call
-    U->>C: TLS handshake: only the consumer shows a certificate
-    U->>C: GET /api/v1/hello/himansu + token
-    C->>P: TLS handshake starts
-    P->>C: my certificate and a signature made with my private key. Now yours?
-    C->>P: my certificate and a signature made with my private key
-    C->>P: GET /api/v1/greetings/himansu + token
-    P-->>C: 200 greeting
-    C-->>U: 200 greeting, wrapped
-```
+<img src="images/diagrams/readme-02-mtls-in-one-picture.jpg" width="1000" alt="mTLS in one picture">
 
 - **Build time (1–2).** Each service has its own key pair. The CA signs a certificate that ties the
   public key to the service's name; the private key stays with the service ([7.2](#csr-flow)). The
@@ -229,19 +196,7 @@ Each module owns a script next to its stores:
 | `service-consumer/src/main/resources/ssl/generate-certs.sh` | `main/…/ssl/service-consumer-keystore.p12`, `main/…/ssl/truststore.p12` |
 | `keycloak/generate-certs.sh` | `keycloak/tls/keycloak-keystore.p12`, `keycloak/tls/truststore.p12` (Keycloak's HTTPS port `8543`, [20.10](#oauth2-rfc8705)) |
 
-```mermaid
-flowchart TB
-    subgraph shared ["certs/out (git-ignored)"]
-        CA["ca.key + ca.crt<br/>mTLS Demo Root CA"]
-    end
-    PS["service-producer/…/ssl/generate-certs.sh"] -- "create CA if missing,<br/>sign leaf certs" --> CA
-    CS["service-consumer/…/ssl/generate-certs.sh"] -- "create CA if missing,<br/>sign leaf cert" --> CA
-    PS --> P1["main: service-producer-keystore.p12<br/>main: truststore.p12"]
-    PS --> P2["test: service-consumer-keystore.p12<br/>test: service-unknown-keystore.p12"]
-    CS --> C1["main: service-consumer-keystore.p12<br/>main: truststore.p12"]
-    KS["keycloak/generate-certs.sh"] -- "reuse CA (never creates it),<br/>sign leaf cert" --> CA
-    KS --> K1["keycloak/tls: keycloak-keystore.p12<br/>keycloak/tls: truststore.p12"]
-```
+<img src="images/diagrams/readme-03-certificates-and-generate-scripts.jpg" width="997" alt="Certificates and generate scripts">
 
 All three scripts sign with the **same root CA** (valid 10 years; the leaf certificates 825 days).
 Whichever service script runs first creates it;
@@ -288,25 +243,7 @@ Things worth knowing before you run them:
 | **Forward secrecy** | Stolen long-term key can't decrypt past traffic | Ephemeral ECDHE key exchange: X25519, combined with post-quantum ML-KEM-768 (`X25519MLKEM768`) on JDK 27 |
 | **Secrets at rest** | DB password not readable from config | Jasypt `ENC(...)` (PBKDF2 + AES-256-CBC) |
 
-```mermaid
-flowchart LR
-    subgraph untrusted ["Untrusted network"]
-        ATT(["Attacker:<br/>sniff · modify · impersonate"])
-    end
-    subgraph c ["service-consumer"]
-        CK["keystore<br/>(private key)"]
-        CT["truststore<br/>(CA)"]
-    end
-    subgraph p ["service-producer"]
-        PK["keystore<br/>(private key)"]
-        PT["truststore<br/>(CA)"]
-        F["CN allow-list"]
-        J["Jasypt master key<br/>(env var)"]
-    end
-    c <-- "TLS 1.3 tunnel" --> p
-    ATT -. "sees only ciphertext" .-> c
-    p -- "JDBC" --> DB[("PostgreSQL")]
-```
+<img src="images/diagrams/readme-04-security-goals-and-threat-model.jpg" width="886" alt="Security goals and threat model">
 
 | Threat | Without mTLS | Control in this project | What the attacker sees |
 |---|---|---|---|
@@ -329,44 +266,7 @@ flowchart LR
 
 Everything in TLS and in Jasypt is assembled from a small set of primitives.
 
-```mermaid
-flowchart TB
-    subgraph prim ["Primitives"]
-        AES["AES<br/>symmetric cipher"]
-        RSA["RSA<br/>asymmetric"]
-        EC["X25519 / ECDH<br/>key agreement"]
-        SHA["SHA-256/384/512<br/>hash"]
-        RNG["CSPRNG<br/>random bytes"]
-    end
-    subgraph built ["Built from primitives"]
-        HMAC["HMAC = hash + key"]
-        SIG["Signature = hash + RSA-PSS"]
-        HKDF["HKDF = HMAC-based KDF"]
-        PBKDF2["PBKDF2 = iterated HMAC"]
-        GCM["AES-GCM = AES + GHASH (AEAD)"]
-        CBC["AES-CBC + IV"]
-    end
-    subgraph uses ["Used by"]
-        TLS["TLS 1.3 handshake + records"]
-        CERT["X.509 certificates"]
-        P12["PKCS#12 stores"]
-        JAS["Jasypt ENC(...)"]
-    end
-    SHA --> HMAC --> HKDF --> TLS
-    HMAC --> PBKDF2
-    SHA --> SIG
-    RSA --> SIG --> CERT
-    SIG --> TLS
-    EC --> TLS
-    AES --> GCM --> TLS
-    AES --> CBC
-    PBKDF2 --> P12
-    CBC --> P12
-    PBKDF2 --> JAS
-    CBC --> JAS
-    RNG --> TLS
-    RNG --> JAS
-```
+<img src="images/diagrams/readme-05-cryptographic-building-blocks.jpg" width="1000" alt="Cryptographic building blocks">
 
 <a id="symmetric-encryption"></a>
 ### <span style="color:hsl(20,80%,58%)">6.1 Symmetric encryption — AES</span>
@@ -393,16 +293,7 @@ A block cipher alone only encrypts one 16-byte block, so it needs a **mode of op
 A **key pair**: the **private key** stays secret, the **public key** is shared freely (inside a
 certificate). What one key does, only the other can undo/verify.
 
-```mermaid
-flowchart LR
-    subgraph owner ["service-producer"]
-        PRIV["🔒 private key<br/>(keystore only)"]
-    end
-    PUB["🔓 public key<br/>(inside certificate — public)"]
-    PRIV -- "mathematically linked" --- PUB
-    PRIV -- "sign" --> S["signature"]
-    S -- "verify with" --> PUB
-```
+<img src="images/diagrams/readme-06-asymmetric-cryptography-rsa-and-elliptic-curves.jpg" width="978" alt="Asymmetric cryptography — RSA and elliptic curves">
 
 | Algorithm | Based on | Role here | Size |
 |---|---|---|---|
@@ -446,17 +337,7 @@ produce or verify it, so it proves **integrity + origin** for symmetric-key hold
 A signature is "a MAC anyone can verify": created with the **private** key, verified with the
 **public** key. It proves the signer holds the private key and the data wasn't changed.
 
-```mermaid
-sequenceDiagram
-    participant S as Signer (holds private key)
-    participant V as Verifier (has public key from certificate)
-    S->>S: h = SHA-256(message)
-    S->>S: sig = RSA-PSS-Sign(privateKey, h, random salt)
-    S->>V: message + sig
-    V->>V: h' = SHA-256(message)
-    V->>V: RSA-PSS-Verify(publicKey, h', sig)
-    Note over V: valid → signer owns the key AND message unchanged
-```
+<img src="images/diagrams/readme-07-digital-signatures-rsa-pss.jpg" width="857" alt="Digital signatures — RSA-PSS">
 
 | Signature | Where | Scheme |
 |---|---|---|
@@ -475,19 +356,7 @@ allowed inside certificates).
 sending it. **E**phemeral **E**lliptic-**C**urve DH (ECDHE) does this with a fresh key pair per
 connection.
 
-```mermaid
-sequenceDiagram
-    participant C as Consumer
-    participant P as Producer
-    C->>C: random a → public A = a·G (X25519)
-    P->>P: random b → public B = b·G
-    C->>P: key_share A (ClientHello)
-    P->>C: key_share B (ServerHello)
-    C->>C: secret = a·B
-    P->>P: secret = b·A
-    Note over C,P: a·B = a·b·G = b·A → same shared secret<br/>attacker sees only A and B — can't compute it
-    Note over C,P: a and b are discarded after the handshake
-```
+<img src="images/diagrams/readme-08-key-exchange-ecdhe-and-forward-secrecy.jpg" width="655" alt="Key exchange — ECDHE and forward secrecy">
 
 **Forward secrecy:** because `a` and `b` are thrown away, recording today's traffic and
 stealing `service-producer`'s RSA private key next year **does not** let anyone decrypt it —
@@ -507,15 +376,7 @@ A **KDF** turns some secret material into one or more properly-sized cryptograph
 | **HKDF** (HMAC-based extract-and-expand, RFC 5869) | High-entropy secret (ECDHE output) | Fast — input is already strong | TLS 1.3 key schedule (10.6) |
 | **PBKDF2** (PKCS#5 v2, RFC 8018) | Low-entropy **password** + salt | **Deliberately slow** (iterations) to resist guessing | PKCS#12 stores (2048–10000 iters), Jasypt (1000 iters) |
 
-```mermaid
-flowchart LR
-    PW["password<br/>(changeit / master key)"] --> KDF["PBKDF2<br/>PRF = HMAC-SHA256/512<br/>× N iterations"]
-    SALT["random salt"] --> KDF
-    KDF --> KEY["256-bit AES key"]
-    KEY --> AES["AES-256-CBC"]
-    IV["random IV"] --> AES
-    DATA["plaintext"] --> AES --> CT["ciphertext"]
-```
+<img src="images/diagrams/readme-09-key-derivation-hkdf-and-pbkdf2.jpg" width="1000" alt="Key derivation — HKDF and PBKDF2">
 
 <a id="aead"></a>
 ### <span style="color:hsl(30,80%,55%)">6.8 AEAD — AES-GCM</span>
@@ -523,15 +384,7 @@ flowchart LR
 **A**uthenticated **E**ncryption with **A**ssociated **D**ata encrypts *and* authenticates in
 one step. Every TLS 1.3 record is AEAD-protected.
 
-```mermaid
-flowchart LR
-    K["write key<br/>(from HKDF)"] --> G["AES-256-GCM"]
-    N["nonce = write_iv ⊕ sequence#"] --> G
-    AD["associated data<br/>(record header)"] --> G
-    PT["plaintext HTTP bytes"] --> G
-    G --> CT["ciphertext"]
-    G --> TAG["16-byte auth tag"]
-```
+<img src="images/diagrams/readme-10-aead-aes-gcm.jpg" width="733" alt="AEAD — AES-GCM">
 
 - Receiver recomputes the tag; any flipped bit → tag mismatch → `bad_record_mac` alert, connection dropped.
 - The nonce includes the **record sequence number**, so replayed or reordered records fail.
@@ -567,15 +420,7 @@ Weak randomness breaks everything above it.
 <a id="chain-of-trust"></a>
 ### <span style="color:hsl(20,80%,58%)">7.1 Certificate Authority and chain of trust</span>
 
-```mermaid
-flowchart TB
-    ROOT["🏛️ mTLS Demo Root CA<br/>self-signed · RSA-4096 · CA:TRUE<br/>SHA-256 fp 86:1A:4B:…:B3:82"]
-    ROOT -- "signs" --> PROD["service-producer<br/>CA:FALSE · serverAuth, clientAuth"]
-    ROOT -- "signs" --> CONS["service-consumer<br/>CA:FALSE · serverAuth, clientAuth"]
-    ROOT -- "signs" --> UNK["service-unknown<br/>CA:FALSE · (negative test)"]
-    TS1["producer truststore.p12"] -. "trusts" .-> ROOT
-    TS2["consumer truststore.p12"] -. "trusts" .-> ROOT
-```
+<img src="images/diagrams/readme-11-certificate-authority-and-chain-of-trust.jpg" width="931" alt="Certificate Authority and chain of trust">
 
 Trust is **transitive through signatures**: the producer never saw `service-consumer.crt`
 before, but it trusts the root, and the root's signature on the consumer cert verifies — so the
@@ -688,20 +533,7 @@ belongs to the name you meant to talk to. mTLS needs both.
 <a id="csr-flow"></a>
 ### <span style="color:hsl(80,80%,50%)">7.2 How a certificate is issued (CSR flow)</span>
 
-```mermaid
-sequenceDiagram
-    participant S as generate-certs.sh (applicant)
-    participant CA as Root CA (ca.key)
-    S->>S: openssl req -newkey rsa:2048 → service-producer.key (private)
-    S->>S: build CSR: public key + subject CN=service-producer
-    S->>S: sign CSR with own private key (proof of possession)
-    S->>CA: service-producer.csr (PKCS#35;10)
-    CA->>CA: verify CSR signature
-    CA->>CA: add issuer, serial, validity, extensions (SAN, EKU, keyUsage, basicConstraints)
-    CA->>CA: sign TBSCertificate with ca.key (SHA-256 + RSA)
-    CA->>S: service-producer.crt (X.509 v3)
-    S->>S: openssl pkcs12 -export → keystore.p12 (key + cert + CA)
-```
+<img src="images/diagrams/readme-12-how-a-certificate-is-issued-csr-flow.jpg" width="1000" alt="How a certificate is issued (CSR flow)">
 
 The private key **never leaves** the applicant — the CA only sees the public key in the CSR.
 
@@ -850,22 +682,7 @@ Certificate
 
 What the JSSE [`TrustManager`][TrustManager] does with the chain the peer sends (RFC 5280):
 
-```mermaid
-flowchart TB
-    START(["peer sends: leaf + CA cert"]) --> BUILD{"Build path from leaf<br/>to a cert in MY truststore?"}
-    BUILD -- "no" --> F1["❌ PKIX path building failed<br/>alert: certificate_unknown (JSSE)"]
-    BUILD -- "yes" --> SIG{"Every signature in path<br/>verifies with issuer's public key?"}
-    SIG -- "no" --> F2["❌ bad_certificate"]
-    SIG -- "yes" --> DATE{"now within notBefore…notAfter<br/>for every cert?"}
-    DATE -- "no" --> F3["❌ certificate_expired"]
-    DATE -- "yes" --> BC{"Issuers have CA:TRUE<br/>+ keyCertSign?"}
-    BC -- "no" --> F4["❌ bad_certificate"]
-    BC -- "yes" --> EKU{"Leaf EKU allows role?<br/>(serverAuth / clientAuth)"}
-    EKU -- "no" --> F5["❌ certificate_unknown"]
-    EKU -- "yes" --> HOST{"Client side only:<br/>SAN matches host?"}
-    HOST -- "no" --> F6["❌ No subject alternative<br/>names matching …"]
-    HOST -- "yes" --> OK(["✅ peer authenticated"])
-```
+<img src="images/diagrams/readme-13-certificate-path-validation-pkix.jpg" width="1000" alt="Certificate path validation (PKIX)">
 
 <a id="hostname-verification"></a>
 ### <span style="color:hsl(45,80%,50%)">7.5 Hostname verification — SAN vs CN</span>
@@ -946,19 +763,7 @@ Same file format (PKCS#12); different **contents** and **role**.
 | JSSE component | [`KeyManager`][KeyManager] — picks cert, signs `CertificateVerify` | [`TrustManager`][TrustManager] — runs path validation (7.4) |
 | Spring Boot | `spring.ssl.bundle.jks.<name>.keystore.*` + `key.alias` | `spring.ssl.bundle.jks.<name>.truststore.*` |
 
-```mermaid
-flowchart LR
-    subgraph C ["service-consumer"]
-        CKS["service-consumer-keystore.p12<br/>🔒 key + cert"]
-        CTS["truststore.p12<br/>CA"]
-    end
-    subgraph P ["service-producer"]
-        PKS["service-producer-keystore.p12<br/>🔒 key + cert"]
-        PTS["truststore.p12<br/>CA"]
-    end
-    PKS -- "① server cert + CertificateVerify<br/>validated by consumer truststore" --> CTS
-    CKS -- "② client cert + CertificateVerify<br/>validated by producer truststore" --> PTS
-```
+<img src="images/diagrams/readme-14-keystore-vs-truststore.jpg" width="1000" alt="Keystore vs truststore">
 
 | File | Role | Entry | Alias |
 |---|---|---|---|
@@ -1089,11 +894,7 @@ truststore.p12  (created by keytool)
     └── Certificate bag: ca.crt
 ```
 
-```mermaid
-flowchart LR
-    PW["store password<br/>changeit"] --> KDF1["PBKDF2-HMAC-SHA256<br/>salt + 2048 it."] --> K1["AES-256 key"] --> ENC["AES-256-CBC + IV<br/>encrypt key bag / cert bag"]
-    PW --> KDF2["PBKDF2 (MAC key)"] --> MAC["HMAC-SHA256 over contents<br/>→ wrong password / tamper detected"]
-```
+<img src="images/diagrams/readme-15-pkcs-12-internals-how-a-p12-is-protected.jpg" width="1000" alt="PKCS#12 internals — how a .p12 is protected">
 
 The same **PBES2 = PBKDF2 + AES-CBC** pattern protects Jasypt `ENC(...)` values (section 13).
 The store password (`changeit`) is therefore the only thing protecting the private key at rest —
@@ -1114,16 +915,7 @@ replace it for anything real.
 | **PKCS#12** (`.p12` / `.pfx`) | Password-protected container of keys + certs; Java default keystore type since 9 | all `*.p12` |
 | **JKS** | Legacy Java-proprietary keystore, weaker protection | not used (Spring's `jks` bundle prefix reads PKCS12 via `type: PKCS12`) |
 
-```mermaid
-flowchart LR
-    KEY["service.key<br/>PEM · PKCS#8"] --> P12["service-keystore.p12<br/>PKCS#12"]
-    CRT["service.crt<br/>PEM · X.509"] --> P12
-    CA["ca.crt<br/>PEM"] --> P12
-    CA --> TS["truststore.p12"]
-    P12 -- "openssl pkcs12 -nokeys" --> CRT
-    P12 -- "openssl pkcs12 -nocerts -nodes" --> KEY
-    CRT <-- "openssl x509 -outform DER/PEM" --> DER["service.der<br/>DER"]
-```
+<img src="images/diagrams/readme-16-file-formats-pem-der-pkcs-1-8-10-12-jks.jpg" width="1000" alt="File formats — PEM, DER, PKCS#1/#8/#10/#12, JKS">
 
 <a id="tcp-ip-model"></a>
 ## <span style="color:hsl(170,75%,48%)">9. 🌐 <a name="h-09-tcp-ip-model-how-a-tls-call-travels"><img src="images/icons/heading/README/09-tcp-ip-model-how-a-tls-call-travels.svg" height="36" align="middle" alt="TCP/IP model — how a TLS call travels"></a></span>
@@ -1310,37 +1102,7 @@ This layer moves frames across a single link, physical or virtual, between MAC a
 
 `{…}` marks encrypted messages. Sizes are plaintext bytes from the run.
 
-```mermaid
-sequenceDiagram
-    participant C as curl / Insomnia
-    participant P as service-producer :8443
-    rect rgba(100,150,255,0.15)
-    Note over C,P: 3 · Transport — TCP handshake (kernels)
-    C->>P: SYN
-    P->>C: SYN-ACK
-    C->>P: ACK
-    end
-    rect rgba(255,170,60,0.15)
-    Note over C,P: 4 · Application — TLS 1.3 handshake
-    C->>P: ClientHello (1,564 B · SNI localhost · key shares)
-    P->>C: ServerHello (122 B · x25519, about 1.2 KB with X25519MLKEM768)
-    P->>C: {EncryptedExtensions, CertificateRequest, Certificate, CertificateVerify, Finished} (3,030 B)
-    C->>P: {Certificate, CertificateVerify, Finished} (2,559 + 264 + 52 B)
-    P->>C: {NewSessionTicket} (2,480 B)
-    end
-    rect rgba(80,200,120,0.15)
-    Note over C,P: 4 · Application — HTTP inside TLS
-    C->>P: {GET /api/v1/greetings/himansu?lang=fr} (110 B)
-    P->>C: {HTTP/1.1 200 + JSON} (260 B)
-    end
-    rect rgba(160,160,160,0.15)
-    Note over C,P: Close — TLS first, then TCP (ACKs omitted)
-    C->>P: {close_notify}
-    P->>C: {close_notify}
-    C->>P: FIN
-    P->>C: FIN
-    end
-```
+<img src="images/diagrams/readme-17-one-mtls-call-through-all-four-layers.jpg" width="1000" alt="One mTLS call through all four layers">
 
 `curl -v` prints the layers in order (trimmed; `>` is sent, `<` is received):
 
@@ -1372,22 +1134,7 @@ same four layers, with the consumer's JDK [`HttpClient`][HttpClient] in curl's p
 
 The HTTP request from 9.6 on its way down curl's stack and back up the producer's:
 
-```mermaid
-flowchart LR
-    subgraph CL["curl / Insomnia — encapsulation"]
-        direction TB
-        A4["4 · Application<br/>HTTP 110 B → TLS record 132 B"] --> A3["3 · Transport<br/>+ TCP header 32 B → segment 164 B"]
-        A3 --> A2["2 · Internet<br/>+ IPv6 header 40 B → packet 204 B"]
-        A2 --> A1["1 · Network access<br/>loopback frame"]
-    end
-    subgraph PR["service-producer — decapsulation"]
-        direction BT
-        B1["1 · Network access<br/>frame removed"] --> B2["2 · Internet<br/>IPv6 header removed"]
-        B2 --> B3["3 · Transport<br/>TCP header removed → 132 B to Tomcat's socket"]
-        B3 --> B4["4 · Application<br/>JSSE checks the tag, decrypts → 110 B of HTTP → Spring MVC"]
-    end
-    CL -- "lo" --> PR
-```
+<img src="images/diagrams/readme-18-encapsulation-byte-by-byte.jpg" width="852" alt="Encapsulation byte by byte">
 
 | Layer | Adds | What the header holds (this call) | Size so far |
 |---|---|---|---|
@@ -1423,19 +1170,7 @@ TLS sits between HTTP and TCP ([section 9](#tcp-ip-model)). This section covers 
 <a id="tls-layers"></a>
 ### <span style="color:hsl(20,80%,58%)">10.1 TLS layers — handshake and record protocol</span>
 
-```mermaid
-flowchart TB
-    HTTP["HTTP/1.1 — GET /api/v1/greetings/…"]
-    subgraph TLS ["TLS 1.3"]
-        HS["Handshake protocol<br/>negotiate version, suite, keys · authenticate peers"]
-        AL["Alert protocol<br/>errors / close_notify"]
-        REC["Record protocol<br/>fragment · AEAD encrypt (AES-256-GCM) · sequence numbers"]
-        HS --> REC
-        AL --> REC
-    end
-    TCP["TCP :8443"]
-    HTTP --> REC --> TCP
-```
+<img src="images/diagrams/readme-19-tls-layers-handshake-and-record-protocol.jpg" width="773" alt="TLS layers — handshake and record protocol">
 
 - **Handshake** runs once per connection: agrees on parameters, authenticates both sides, derives keys.
 - **Record layer** then carries every byte (HTTP included) as encrypted, authenticated records.
@@ -1497,28 +1232,7 @@ negotiate `X25519MLKEM768` like JDK 27 (checked on 25.0.5.1).
 <a id="the-mtls-handshake"></a>
 ### <span style="color:hsl(45,80%,50%)">10.5 The mTLS handshake step by step (TLS 1.3)</span>
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant C as service-consumer<br/>(Feign → JDK HttpClient)
-    participant P as service-producer<br/>(Tomcat, client-auth=need)
-
-    C->>P: ClientHello: TLS versions, cipher suites, my key share
-    P->>C: ServerHello: TLS 1.3, chosen suite, my key share
-    Note over C,P: both compute the same shared secret 🔒 everything below is encrypted
-    P->>C: EncryptedExtensions
-    P->>C: CertificateRequest: send one signed by "mTLS Demo Root CA"
-    P->>C: Certificate: service-producer + CA
-    P->>C: CertificateVerify: handshake so far, signed with the producer's private key
-    P->>C: Finished: checksum (HMAC) of the handshake
-    Note over C: certificate chains to my truststore ✓ SAN = localhost ✓<br/>signature fits the certificate ✓ Finished ✓
-    C->>P: Certificate: service-consumer + CA
-    C->>P: CertificateVerify: handshake so far, signed with the consumer's private key
-    C->>P: Finished: checksum (HMAC) of the handshake
-    Note over P: certificate chains to my truststore ✓<br/>signature fits the certificate ✓ Finished ✓
-    C->>P: 🔒 GET /api/v1/greetings/himansu?lang=fr + token
-    P->>C: 🔒 200 greeting
-```
+<img src="images/diagrams/readme-20-the-mtls-handshake-step-by-step-tls-1-3.jpg" width="1000" alt="The mTLS handshake step by step (TLS 1.3)">
 
 | Step | Message | Why it matters |
 |---|---|---|
@@ -1533,26 +1247,7 @@ sequenceDiagram
 <a id="key-schedule"></a>
 ### <span style="color:hsl(260,60%,65%)">10.6 TLS 1.3 key schedule</span>
 
-```mermaid
-flowchart TB
-    Z["0 (no PSK)"] --> E["HKDF-Extract → Early Secret"]
-    E --> D1["Derive-Secret"]
-    ECDHE["Hybrid shared secret (JDK 27)<br/>ML-KEM-768 secret ‖ X25519 a·B = b·A"] --> H["HKDF-Extract → Handshake Secret"]
-    D1 --> H
-    H --> CHTS["client_handshake_traffic_secret"]
-    H --> SHTS["server_handshake_traffic_secret"]
-    H --> D2["Derive-Secret"] --> M["HKDF-Extract → Master Secret"]
-    M --> CATS["client_application_traffic_secret"]
-    M --> SATS["server_application_traffic_secret"]
-    CHTS --> KH["key + iv → encrypt Certificate / CertificateVerify / Finished"]
-    SHTS --> KH
-    CATS --> KA["key + iv → AES-256-GCM for HTTP records"]
-    SATS --> KA
-    TH1["transcript hash (SHA-384)<br/>ClientHello … ServerHello"] -.-> CHTS
-    TH1 -.-> SHTS
-    TH2["transcript hash (SHA-384)<br/>ClientHello … server Finished"] -.-> CATS
-    TH2 -.-> SATS
-```
+<img src="images/diagrams/readme-21-tls-1-3-key-schedule.jpg" width="1000" alt="TLS 1.3 key schedule">
 
 Every traffic secret is mixed with a **transcript hash**, the hash of all messages so far. The keys are
 therefore bound to the exact handshake that produced them: if a message is altered on the way, the two
@@ -1579,18 +1274,7 @@ mTLS answers **"who are you?"** (authentication). It does **not** answer **"may 
 (authorization). Any certificate signed by the CA passes TLS, so the producer adds more gates behind
 it. A request has to pass all four, in this order:
 
-```mermaid
-flowchart LR
-    R(["caller"]) --> T{"1. TLS: certificate<br/>from the demo CA?"}
-    T -- "yes" --> F{"2. Filter: CN on<br/>the allow-list?"}
-    F -- "yes" --> K{"3. Token: valid and bound<br/>to this certificate?"}
-    K -- "yes" --> S{"4. Scope:<br/>greetings.read?"}
-    S -- "yes" --> OK(["✅ 200"])
-    T -- "no" --> X1["TLS alert,<br/>no HTTP response"]
-    F -- "no" --> X2["403"]
-    K -- "no" --> X3["401"]
-    S -- "no" --> X4["403"]
-```
+<img src="images/diagrams/readme-22-authentication-vs-authorization.jpg" width="794" alt="Authentication vs authorization">
 
 | Layer | Mechanism | Config | Failure |
 |---|---|---|---|
@@ -1607,21 +1291,7 @@ what it may do. [Section 20](#oauth2) walks through the token side.
 Java's TLS implementation is **JSSE** (`javax.net.ssl`). Spring Boot's **SSL bundles** load the
 stores once and hand a ready [`SSLContext`][SSLContext] to both the embedded server and HTTP clients.
 
-```mermaid
-flowchart TB
-    YML["application.yml<br/>spring.ssl.bundle.jks.&lt;name&gt;"] --> SB["SslBundles registry"]
-    SB --> KS["KeyStore (keystore.p12)<br/>+ key.alias"]
-    SB --> TS["KeyStore (truststore.p12)"]
-    KS --> KMF["KeyManagerFactory → X509KeyManager<br/>chooses our cert · signs CertificateVerify"]
-    TS --> TMF["TrustManagerFactory (PKIX) → X509TrustManager<br/>validates peer chain"]
-    KMF --> CTX["SSLContext (TLS)"]
-    TMF --> CTX
-    SB --> OPT["options.enabled-protocols<br/>TLSv1.3, TLSv1.2"]
-    CTX --> TOM["Tomcat connector :8443 / :9443<br/>server.ssl.bundle + client-auth"]
-    CTX --> HC["consumer's outbound JDK HttpClients<br/>HttpClientSettings.ofSslBundle()<br/>Feign → producer · token client → Keycloak"]
-    OPT --> TOM
-    OPT --> HC
-```
+<img src="images/diagrams/readme-23-how-spring-boot-wires-tls-ssl-bundles-jsse.jpg" width="928" alt="How Spring Boot wires TLS (SSL bundles → JSSE)">
 
 `service-consumer` uses its bundle three times: for Tomcat on `:9443`, for the Feign client that calls
 the producer, and for the client that fetches tokens from Keycloak. `service-producer` uses its bundle
@@ -1691,22 +1361,7 @@ The producer's DB password is stored as `ENC(<base64>)` in `application.yml` and
 memory at startup with a master key from `JASYPT_ENCRYPTOR_PASSWORD`. Algorithm
 `PBEWITHHMACSHA512ANDAES_256` = **PBKDF2-HMAC-SHA512 (1000 it.) → AES-256-CBC**.
 
-```mermaid
-flowchart LR
-    subgraph encrypt ["Encrypt (once, by developer)"]
-        P1["mtls_s3cret"] --> A1["AES-256-CBC"]
-        MK1["master key"] --> K1["PBKDF2-HMAC-SHA512<br/>1000 it."]
-        S1["random salt 16 B"] --> K1 --> A1
-        IV1["random IV 16 B"] --> A1
-        A1 --> OUT["Base64(salt ‖ IV ‖ ciphertext)<br/>→ ENC(NO0t…ZYC)"]
-    end
-    subgraph decrypt ["Decrypt (every startup)"]
-        IN["ENC(NO0t…ZYC)"] --> SPLIT["Base64-decode → 48 B<br/>salt 16 · IV 16 · ct 16"]
-        MK2["JASYPT_ENCRYPTOR_PASSWORD"] --> K2["PBKDF2 (same salt)"]
-        SPLIT --> K2 --> A2["AES-256-CBC decrypt"]
-        SPLIT --> A2 --> PT["mtls_s3cret → HikariCP"]
-    end
-```
+<img src="images/diagrams/readme-24-secrets-at-rest-jasypt-enc.jpg" width="1000" alt="Secrets at rest — Jasypt ENC(...)">
 
 The [producer README](service-producer/README.md#encrypted-db-password) has the details: how Jasypt
 hooks into Spring's `Environment`, the byte layout, salt vs IV, rotation, and the commands to
@@ -2033,13 +1688,7 @@ Tokens need no setup: requests that need one chain to a token request in the Key
 and fetch it themselves ([20.8](#oauth2-insomnia)). Keycloak only has to be running
 (`docker compose up -d`).
 
-```mermaid
-flowchart LR
-    A["19.1 Import<br/>insomnia-collection.json"] --> B["19.2 Add CA certificate<br/>insomnia-certs/ca.crt"]
-    B --> C["19.3 Add client certificates<br/>required for :8443 and :8543<br/>localhost · 127.0.0.1"]
-    C --> D["Send requests"]
-    B -. "enough for the<br/>consumer folder" .-> D
-```
+<img src="images/diagrams/readme-25-insomnia-collection.jpg" width="1000" alt="Insomnia collection">
 
 <a id="insomnia-import"></a>
 ### <span style="color:hsl(20,80%,58%)">19.1 Import the collection</span>
@@ -2180,26 +1829,7 @@ together ([20.10](#oauth2-rfc8705)).
 <a id="oauth2-two-layers"></a>
 ### <span style="color:hsl(20,80%,58%)">20.1 Two credentials per call</span>
 
-```mermaid
-sequenceDiagram
-    participant I as Insomnia / curl
-    participant K as Keycloak :8180 · :8543
-    participant C as service-consumer :9443
-    participant P as service-producer :8443
-
-    I->>K: POST :8180 /token: insomnia-client + its secret
-    K-->>I: access_token: scope hello.read, aud service-consumer
-    I->>C: GET /api/v1/hello/himansu · Authorization: Bearer …
-    C->>K: GET JWKS (public keys, then cached)
-    Note over C: key = JWKS[kid] → signature, iss, exp, aud, scope hello.read
-    C->>K: POST :8543 /token over mTLS: service-consumer, scope greetings.read, no secret
-    K-->>C: access_token: aud service-producer, bound to the consumer's certificate
-    C->>P: mTLS handshake with the same certificate
-    C->>P: GET /api/v1/greetings/himansu · Authorization: Bearer …
-    Note over P: the six checks in the table below
-    P-->>C: 200 {callerCn: service-consumer, callerClientId: service-consumer}
-    C-->>I: 200 {callerClientId: insomnia-client, upstream: {…}}
-```
+<img src="images/diagrams/readme-26-two-credentials-per-call.jpg" width="1000" alt="Two credentials per call">
 
 Both services check tokens with Keycloak's public keys (JWKS), downloaded on the first token and then
 cached. The consumer also keeps its own token until about a minute before it expires, so most calls
@@ -2370,25 +2000,7 @@ curl -s $KC/certs | jq -c '.keys[] | {kid, use, alg}'
 # {"kid":"9QeQJT0TNWF_Lxl_1GMjKMO9REmfvJ-OkMH0m3RkH2o","use":"enc","alg":"RSA-OAEP"} ← encryption only
 ```
 
-```mermaid
-flowchart TD
-    T["Authorization: Bearer eyJhbGciOiJSUzI1NiIs…"] --> D["JWT.decode — header, not trusted yet<br/>kid, alg"]
-    D -->|no kid| X1["401"]
-    D --> J["IssuerJwkProvider.get(kid)"]
-    J -. "first call" .-> W["GET {issuer}/.well-known/openid-configuration → jwks_uri"]
-    J -. "kid not cached" .-> N["GET jwks_uri — 10 at once, then one every 6 s"]
-    J -->|unknown kid · use=enc| X2["401"]
-    J --> A["alg → Algorithm: RS256/384/512 or ES256/384/512 only,<br/>matching the key type and the JWK's alg"]
-    A -->|none · HS256 · mismatch| X3["401"]
-    A --> V["JWTVerifier: signature · iss · exp/nbf ± 60 s · exp present"]
-    V -->|fails| X4["401"]
-    V --> U{"aud contains<br/>this service?"}
-    U -->|no| X5["401 The aud claim is not valid"]
-    U -->|yes| B{"producer: cnf.x5t#35;S256 =<br/>client certificate?"}
-    B -->|no| X6["401"]
-    B -->|yes| S["Spring Jwt · scope → SCOPE_greetings.read"]
-    S --> Z["hasAuthority(...) → 200 or 403"]
-```
+<img src="images/diagrams/readme-27-token-validation-by-kid-auth0-java-jwt-jwks-rsa.jpg" width="1000" alt="Token validation by kid — Auth0 java-jwt + jwks-rsa">
 
 | Concern | How it is handled |
 |---|---|

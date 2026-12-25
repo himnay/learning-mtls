@@ -56,16 +56,7 @@ works only on the consumer's own mTLS connection ([root README, 20.10](../README
 Callers of `/api/v1/hello` must send a Keycloak token with scope `hello.read`
 ([root README, section 20](../README.md#oauth2)).
 
-```mermaid
-flowchart LR
-    user["Browser / curl"] -- "HTTPS (one-way TLS)<br/>+ Bearer token, scope hello.read" --> consumer
-    subgraph consumer ["service-consumer :9443"]
-        hc[HelloController] --> pc["ProducerClient<br/>@FeignClient"] --> rc["Feign Http2Client → JDK HttpClient<br/>SSL bundle: service-consumer"]
-    end
-    pc -.->|"client credentials, mTLS client auth (RFC 8705)<br/>token bound to the cert, cached until shortly before expiry"| kc["Keycloak :8543 (HTTPS + client cert)<br/>realm mtls-demo"]
-    rc -- "HTTPS + client cert CN=service-consumer<br/>+ Bearer token bound to that cert, scope greetings.read<br/>verifies server cert against truststore" --> producer["service-producer :8443<br/>client-auth=need"]
-    producer --> db[(PostgreSQL)]
-```
+<img src="images/diagrams/readme-01-what-this-service-does.jpg" width="607" alt="What this service does">
 
 Both sides validate each other:
 
@@ -505,14 +496,7 @@ signs the handshake, and the traffic is encrypted with session keys that the han
 <a id="qa-stores-at-startup"></a>
 ### <span style="color:hsl(45,80%,50%)">12.4 What Spring Boot does at startup</span>
 
-```mermaid
-flowchart TD
-    Y["application.yml<br/>spring.ssl.bundle.jks.service-consumer"] --> R["1. SslAutoConfiguration registers the bundle<br/>in SslBundles (files not read yet)"]
-    R --> T["2. Tomcat is created: SslConnectorCustomizer<br/>calls getKeyStore() and getTrustStore()<br/>both .p12 files read here, once"]
-    T --> F["3. Token client and Feign client are created:<br/>each calls bundle.createSslContext()<br/>two SSLContexts for outbound calls"]
-    F --> S["4. Tomcat starts and builds its own SSLContext<br/>from the KeyStore objects it was given"]
-    S --> D["Started ConsumerApplication"]
-```
+<img src="images/diagrams/readme-02-what-spring-boot-does-at-startup.jpg" width="360" alt="What Spring Boot does at startup">
 
 1. **Registration.** [`SslAutoConfiguration`][SslAutoConfiguration] binds `spring.ssl.bundle.jks.service-consumer`: keystore,
    truststore, `key.alias` and `options.enabled-protocols`. [`SslPropertiesBundleRegistrar`][SslPropertiesBundleRegistrar] then registers
@@ -555,29 +539,7 @@ pushes it to Tomcat (`SslConnectorCustomizer.update`). The two outbound `HttpCli
 <a id="qa-stores-per-request"></a>
 ### <span style="color:hsl(260,60%,65%)">12.5 What happens when an HTTPS request comes in</span>
 
-```mermaid
-sequenceDiagram
-    participant U as curl
-    participant T as service-consumer<br/>Tomcat :9443
-    participant F as service-consumer<br/>Feign + HttpClient
-    participant P as service-producer :8443
-    U->>T: TLS handshake
-    Note over T: KEYSTORE: send certificate, sign the handshake
-    U->>T: GET /api/v1/hello/himansu + token
-    Note over T: token valid, scope hello.read?
-    T->>F: ProducerClient.fetchGreeting(himansu, fr)
-    Note over F: own token: cached, or fetched from Keycloak :8543<br/>over a handshake like the one below
-    opt no open connection to the producer
-        F->>P: TLS handshake starts
-        P-->>F: certificate + CertificateRequest
-        Note over F: TRUSTSTORE: check the producer's certificate<br/>KEYSTORE: send ours, sign the handshake
-        F->>P: certificate + signature
-    end
-    F->>P: GET /api/v1/greetings/himansu + token
-    P-->>F: 200 greeting
-    F-->>T: Greeting
-    T-->>U: 200 HelloResponse
-```
+<img src="images/diagrams/readme-03-what-happens-when-an-https-request-comes-in.jpg" width="1000" alt="What happens when an HTTPS request comes in">
 
 **Inbound on `:9443`: keystore only.** Tomcat's NIO connector accepts the connection and runs the
 server side of the handshake on an [`SSLEngine`][SSLEngine] from its [`SSLContext`][SSLContext]. Its key manager returns the
@@ -713,19 +675,7 @@ things, and neither comes from a keystore:
    So the client takes part in the encryption without owning any long-term key. A keystore's private
    key only ever *signs* the handshake; it never encrypts the traffic.
 
-```mermaid
-sequenceDiagram
-    participant C as Client, no keystore
-    participant S as Server, with keystore
-    C->>S: ClientHello + ephemeral public key
-    S-->>C: ServerHello + ephemeral public key
-    Note over C,S: both derive the same session keys
-    S-->>C: Certificate chain
-    S-->>C: CertificateVerify, signed with the server's private key
-    S-->>C: Finished
-    Note over C: TRUSTSTORE: does the chain end at a trusted CA?<br/>does the SAN cover the host?
-    C->>S: Finished, then the encrypted HTTP request
-```
+<img src="images/diagrams/readme-04-how-can-a-service-make-https-calls-without-a.jpg" width="907" alt="How can a service make HTTPS calls without a keystore, and why does mTLS need one?">
 
 **How the `SSLContext` is built without one.** `SSLContext.init(keyManagers, trustManagers, random)`
 accepts `null` key managers. With no key managers the client simply has no certificate to offer. If
@@ -973,13 +923,7 @@ random values and ephemeral key shares, which gives two guarantees:
 
 **Two signatures, two private keys.**
 
-```mermaid
-flowchart LR
-    CAK["CA private key<br/>kept offline"] -- "signs once, at issuance" --> CERT["service certificate<br/>public key + CN + SAN"]
-    SK["service private key<br/>in the keystore"] -- "signs in every handshake" --> CV["CertificateVerify<br/>signature over the transcript"]
-    CERT --> P1["peer checks the CA signature with the CA certificate<br/>from its truststore: this public key belongs to this CN"]
-    CV --> P2["peer checks the CertificateVerify signature with the public key<br/>from the certificate: the sender holds the private key"]
-```
+<img src="images/diagrams/readme-05-what-is-signing-during-the-tls-handshake-and.jpg" width="1000" alt="What is signing during the TLS handshake, and why does it need a private key?">
 
 - **The CA's signature** is made once, with the CA's private key. It vouches that the public key in
   the certificate belongs to `CN=service-consumer`. The peer checks it with the CA certificate from

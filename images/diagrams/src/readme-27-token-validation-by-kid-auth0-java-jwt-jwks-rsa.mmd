@@ -1,0 +1,17 @@
+flowchart TD
+    T["Authorization: Bearer eyJhbGciOiJSUzI1NiIs…"] --> D["JWT.decode — header, not trusted yet<br/>kid, alg"]
+    D -->|no kid| X1["401"]
+    D --> J["IssuerJwkProvider.get(kid)"]
+    J -. "first call" .-> W["GET {issuer}/.well-known/openid-configuration → jwks_uri"]
+    J -. "kid not cached" .-> N["GET jwks_uri — 10 at once, then one every 6 s"]
+    J -->|unknown kid · use=enc| X2["401"]
+    J --> A["alg → Algorithm: RS256/384/512 or ES256/384/512 only,<br/>matching the key type and the JWK's alg"]
+    A -->|none · HS256 · mismatch| X3["401"]
+    A --> V["JWTVerifier: signature · iss · exp/nbf ± 60 s · exp present"]
+    V -->|fails| X4["401"]
+    V --> U{"aud contains<br/>this service?"}
+    U -->|no| X5["401 The aud claim is not valid"]
+    U -->|yes| B{"producer: cnf.x5t#35;S256 =<br/>client certificate?"}
+    B -->|no| X6["401"]
+    B -->|yes| S["Spring Jwt · scope → SCOPE_greetings.read"]
+    S --> Z["hasAuthority(...) → 200 or 403"]

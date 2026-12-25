@@ -1,0 +1,14 @@
+flowchart TB
+    START(["peer sends: leaf + CA cert"]) --> BUILD{"Build path from leaf<br/>to a cert in MY truststore?"}
+    BUILD -- "no" --> F1["❌ PKIX path building failed<br/>alert: certificate_unknown (JSSE)"]
+    BUILD -- "yes" --> SIG{"Every signature in path<br/>verifies with issuer's public key?"}
+    SIG -- "no" --> F2["❌ bad_certificate"]
+    SIG -- "yes" --> DATE{"now within notBefore…notAfter<br/>for every cert?"}
+    DATE -- "no" --> F3["❌ certificate_expired"]
+    DATE -- "yes" --> BC{"Issuers have CA:TRUE<br/>+ keyCertSign?"}
+    BC -- "no" --> F4["❌ bad_certificate"]
+    BC -- "yes" --> EKU{"Leaf EKU allows role?<br/>(serverAuth / clientAuth)"}
+    EKU -- "no" --> F5["❌ certificate_unknown"]
+    EKU -- "yes" --> HOST{"Client side only:<br/>SAN matches host?"}
+    HOST -- "no" --> F6["❌ No subject alternative<br/>names matching …"]
+    HOST -- "yes" --> OK(["✅ peer authenticated"])

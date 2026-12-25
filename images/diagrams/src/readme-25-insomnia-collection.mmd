@@ -1,0 +1,5 @@
+flowchart LR
+    A["19.1 Import<br/>insomnia-collection.json"] --> B["19.2 Add CA certificate<br/>insomnia-certs/ca.crt"]
+    B --> C["19.3 Add client certificates<br/>required for :8443 and :8543<br/>localhost · 127.0.0.1"]
+    C --> D["Send requests"]
+    B -. "enough for the<br/>consumer folder" .-> D

@@ -1,0 +1,12 @@
+sequenceDiagram
+    participant S as generate-certs.sh (applicant)
+    participant CA as Root CA (ca.key)
+    S->>S: openssl req -newkey rsa:2048 → service-producer.key (private)
+    S->>S: build CSR: public key + subject CN=service-producer
+    S->>S: sign CSR with own private key (proof of possession)
+    S->>CA: service-producer.csr (PKCS#35;10)
+    CA->>CA: verify CSR signature
+    CA->>CA: add issuer, serial, validity, extensions (SAN, EKU, keyUsage, basicConstraints)
+    CA->>CA: sign TBSCertificate with ca.key (SHA-256 + RSA)
+    CA->>S: service-producer.crt (X.509 v3)
+    S->>S: openssl pkcs12 -export → keystore.p12 (key + cert + CA)

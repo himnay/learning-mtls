@@ -1,0 +1,25 @@
+%%{init:{'sequence':{'wrap':true,'width':272,'actorMargin':20}}}%%
+sequenceDiagram
+    autonumber
+    participant CA as Demo root CA
+    participant U as curl / Insomnia
+    participant C as service-consumer :9443
+    participant P as service-producer :8443
+
+    Note over CA,P: Build time: generate-certs.sh
+    CA->>C: certificate CN=service-consumer, signed by the CA, plus ca.crt
+    CA->>P: certificate CN=service-producer, signed by the CA, plus ca.crt
+
+    Note over C,P: Startup
+    C->>C: load keystore (who am I?) and truststore (whom do I trust?)
+    P->>P: load keystore and truststore, client-auth: need
+
+    Note over U,P: One call
+    U->>C: TLS handshake: only the consumer shows a certificate
+    U->>C: GET /api/v1/hello/himansu + token
+    C->>P: TLS handshake starts
+    P->>C: my certificate and a signature made with my private key. Now yours?
+    C->>P: my certificate and a signature made with my private key
+    C->>P: GET /api/v1/greetings/himansu + token
+    P-->>C: 200 greeting
+    C-->>U: 200 greeting, wrapped

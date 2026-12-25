@@ -1,0 +1,13 @@
+flowchart TB
+    YML["application.yml<br/>spring.ssl.bundle.jks.&lt;name&gt;"] --> SB["SslBundles registry"]
+    SB --> KS["KeyStore (keystore.p12)<br/>+ key.alias"]
+    SB --> TS["KeyStore (truststore.p12)"]
+    KS --> KMF["KeyManagerFactory → X509KeyManager<br/>chooses our cert · signs CertificateVerify"]
+    TS --> TMF["TrustManagerFactory (PKIX) → X509TrustManager<br/>validates peer chain"]
+    KMF --> CTX["SSLContext (TLS)"]
+    TMF --> CTX
+    SB --> OPT["options.enabled-protocols<br/>TLSv1.3, TLSv1.2"]
+    CTX --> TOM["Tomcat connector :8443 / :9443<br/>server.ssl.bundle + client-auth"]
+    CTX --> HC["consumer's outbound JDK HttpClients<br/>HttpClientSettings.ofSslBundle()<br/>Feign → producer · token client → Keycloak"]
+    OPT --> TOM
+    OPT --> HC

@@ -1,0 +1,17 @@
+sequenceDiagram
+    participant C as service-consumer
+    participant T as Tomcat (TLS)
+    participant F as ClientCertificateFilter
+    participant S as Spring Security
+    participant G as GreetingController
+
+    C->>T: TLS handshake with its client certificate
+    Note over T: signed by the demo CA? no → handshake aborted
+    C->>T: GET /api/v1/greetings/himansu?lang=fr + token
+    T->>F: decrypted request + client certificate
+    Note over F: CN on the allow-list? no → 403
+    F->>S: request
+    Note over S: token valid and bound to this certificate? no → 401<br/>scope greetings.read? no → 403
+    S->>G: request
+    Note over G: read the 'fr' template from PostgreSQL
+    G-->>C: 200 greeting

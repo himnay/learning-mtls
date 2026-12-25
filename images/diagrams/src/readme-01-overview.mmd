@@ -1,0 +1,7 @@
+flowchart TD
+    curl -- "HTTPS (one-way TLS)<br/>Bearer token · hello.read" --> C["service-consumer<br/>:9443"]
+    C -- "mTLS · TLS 1.3<br/>client cert CN=service-consumer<br/>Bearer token · greetings.read" --> P["service-producer<br/>:8443 · client-auth=need"]
+    P -- "JDBC · password = ENC(...)" --> DB[("PostgreSQL 19<br/>:5434")]
+    curl -. "client_credentials" .-> K["Keycloak 26.8 · realm mtls-demo<br/>:8180 HTTP · :8543 HTTPS + client cert"]
+    C -. "client_credentials over mTLS (:8543)<br/>token bound to its cert<br/>+ JWKS by kid" .-> K
+    P -. "JWKS by kid" .-> K

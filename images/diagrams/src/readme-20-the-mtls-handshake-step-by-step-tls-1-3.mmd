@@ -1,0 +1,20 @@
+sequenceDiagram
+    autonumber
+    participant C as service-consumer<br/>(Feign → JDK HttpClient)
+    participant P as service-producer<br/>(Tomcat, client-auth=need)
+
+    C->>P: ClientHello: TLS versions, cipher suites, my key share
+    P->>C: ServerHello: TLS 1.3, chosen suite, my key share
+    Note over C,P: both compute the same shared secret 🔒 everything below is encrypted
+    P->>C: EncryptedExtensions
+    P->>C: CertificateRequest: send one signed by "mTLS Demo Root CA"
+    P->>C: Certificate: service-producer + CA
+    P->>C: CertificateVerify: handshake so far, signed with the producer's private key
+    P->>C: Finished: checksum (HMAC) of the handshake
+    Note over C: certificate chains to my truststore ✓ SAN = localhost ✓<br/>signature fits the certificate ✓ Finished ✓
+    C->>P: Certificate: service-consumer + CA
+    C->>P: CertificateVerify: handshake so far, signed with the consumer's private key
+    C->>P: Finished: checksum (HMAC) of the handshake
+    Note over P: certificate chains to my truststore ✓<br/>signature fits the certificate ✓ Finished ✓
+    C->>P: 🔒 GET /api/v1/greetings/himansu?lang=fr + token
+    P->>C: 🔒 200 greeting

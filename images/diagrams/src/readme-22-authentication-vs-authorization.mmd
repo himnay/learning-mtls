@@ -1,0 +1,10 @@
+flowchart TD
+    R(["caller"]) --> T{"1. TLS: certificate<br/>from the demo CA?"}
+    T -- "yes" --> F{"2. Filter: CN on<br/>the allow-list?"}
+    F -- "yes" --> K{"3. Token: valid and bound<br/>to this certificate?"}
+    K -- "yes" --> S{"4. Scope:<br/>greetings.read?"}
+    S -- "yes" --> OK(["✅ 200"])
+    T -- "no" --> X1["TLS alert,<br/>no HTTP response"]
+    F -- "no" --> X2["403"]
+    K -- "no" --> X3["401"]
+    S -- "no" --> X4["403"]

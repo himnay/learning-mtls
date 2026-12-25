@@ -1,0 +1,12 @@
+sequenceDiagram
+    participant J as Jasypt starter
+    participant E as Spring Environment
+    participant X as StringEncryptor
+    participant D as DataSourceProperties
+    J->>E: before any bean exists: wrap every PropertySource
+    D->>E: getProperty("spring.datasource.password")
+    Note over E: value looks like ENC(…)?
+    E->>X: decrypt("NO0t…")
+    X-->>E: "mtls_s3cret"
+    E-->>D: "mtls_s3cret" (cached, in memory only)
+    D->>D: open the JDBC pool, Flyway migrates

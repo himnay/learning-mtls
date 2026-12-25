@@ -1,0 +1,8 @@
+flowchart LR
+    subgraph owner ["service-producer"]
+        PRIV["🔒 private key<br/>(keystore only)"]
+    end
+    PUB["🔓 public key<br/>(inside certificate — public)"]
+    PRIV -- "mathematically linked" --- PUB
+    PRIV -- "sign" --> S["signature"]
+    S -- "verify with" --> PUB

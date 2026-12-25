@@ -1,0 +1,36 @@
+flowchart TB
+    subgraph prim ["Primitives"]
+        AES["AES<br/>symmetric cipher"]
+        RSA["RSA<br/>asymmetric"]
+        EC["X25519 / ECDH<br/>key agreement"]
+        SHA["SHA-256/384/512<br/>hash"]
+        RNG["CSPRNG<br/>random bytes"]
+    end
+    subgraph built ["Built from primitives"]
+        HMAC["HMAC = hash + key"]
+        SIG["Signature = hash + RSA-PSS"]
+        HKDF["HKDF = HMAC-based KDF"]
+        PBKDF2["PBKDF2 = iterated HMAC"]
+        GCM["AES-GCM = AES + GHASH (AEAD)"]
+        CBC["AES-CBC + IV"]
+    end
+    subgraph uses ["Used by"]
+        TLS["TLS 1.3 handshake + records"]
+        CERT["X.509 certificates"]
+        P12["PKCS#12 stores"]
+        JAS["Jasypt ENC(...)"]
+    end
+    SHA --> HMAC --> HKDF --> TLS
+    HMAC --> PBKDF2
+    SHA --> SIG
+    RSA --> SIG --> CERT
+    SIG --> TLS
+    EC --> TLS
+    AES --> GCM --> TLS
+    AES --> CBC
+    PBKDF2 --> P12
+    CBC --> P12
+    PBKDF2 --> JAS
+    CBC --> JAS
+    RNG --> TLS
+    RNG --> JAS
