@@ -3,6 +3,6 @@ flowchart LR
         PRIV["🔒 private key<br/>(keystore only)"]
     end
     PUB["🔓 public key<br/>(inside certificate — public)"]
-    PRIV -- "mathematically linked" --- PUB
-    PRIV -- "sign" --> S["signature"]
-    S -- "verify with" --> PUB
+    PRIV ---|"mathematically linked"| PUB
+    PRIV -->|"1. sign"| S["signature"]
+    S -->|"2. verify with"| PUB

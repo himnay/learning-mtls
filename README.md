@@ -93,7 +93,7 @@ so the producer rejects a copy of the token sent with any other certificate ([20
 
 Just want to run it? Jump to [Quick start](#quick-start).
 
-<img src="images/diagrams/readme-01-overview.jpg" width="689" alt="Overview">
+<img src="images/diagrams/readme-01-overview.jpg" width="702" alt="Overview">
 
 <a id="mtls-in-one-picture"></a>
 ### <span style="color:hsl(200,80%,55%)">1.1 mTLS in one picture</span>
@@ -293,7 +293,7 @@ A block cipher alone only encrypts one 16-byte block, so it needs a **mode of op
 A **key pair**: the **private key** stays secret, the **public key** is shared freely (inside a
 certificate). What one key does, only the other can undo/verify.
 
-<img src="images/diagrams/readme-06-asymmetric-cryptography-rsa-and-elliptic-curves.jpg" width="978" alt="Asymmetric cryptography — RSA and elliptic curves">
+<img src="images/diagrams/readme-06-asymmetric-cryptography-rsa-and-elliptic-curves.jpg" width="1000" alt="Asymmetric cryptography — RSA and elliptic curves">
 
 | Algorithm | Based on | Role here | Size |
 |---|---|---|---|
@@ -384,7 +384,7 @@ A **KDF** turns some secret material into one or more properly-sized cryptograph
 **A**uthenticated **E**ncryption with **A**ssociated **D**ata encrypts *and* authenticates in
 one step. Every TLS 1.3 record is AEAD-protected.
 
-<img src="images/diagrams/readme-10-aead-aes-gcm.jpg" width="733" alt="AEAD — AES-GCM">
+<img src="images/diagrams/readme-10-aead-aes-gcm.jpg" width="851" alt="AEAD — AES-GCM">
 
 - Receiver recomputes the tag; any flipped bit → tag mismatch → `bad_record_mac` alert, connection dropped.
 - The nonce includes the **record sequence number**, so replayed or reordered records fail.
@@ -1134,7 +1134,7 @@ same four layers, with the consumer's JDK [`HttpClient`][HttpClient] in curl's p
 
 The HTTP request from 9.6 on its way down curl's stack and back up the producer's:
 
-<img src="images/diagrams/readme-18-encapsulation-byte-by-byte.jpg" width="852" alt="Encapsulation byte by byte">
+<img src="images/diagrams/readme-18-encapsulation-byte-by-byte.jpg" width="870" alt="Encapsulation byte by byte">
 
 | Layer | Adds | What the header holds (this call) | Size so far |
 |---|---|---|---|
@@ -1170,7 +1170,7 @@ TLS sits between HTTP and TCP ([section 9](#tcp-ip-model)). This section covers 
 <a id="tls-layers"></a>
 ### <span style="color:hsl(20,80%,58%)">10.1 TLS layers — handshake and record protocol</span>
 
-<img src="images/diagrams/readme-19-tls-layers-handshake-and-record-protocol.jpg" width="773" alt="TLS layers — handshake and record protocol">
+<img src="images/diagrams/readme-19-tls-layers-handshake-and-record-protocol.jpg" width="637" alt="TLS layers — handshake and record protocol">
 
 - **Handshake** runs once per connection: agrees on parameters, authenticates both sides, derives keys.
 - **Record layer** then carries every byte (HTTP included) as encrypted, authenticated records.
@@ -1291,7 +1291,7 @@ what it may do. [Section 20](#oauth2) walks through the token side.
 Java's TLS implementation is **JSSE** (`javax.net.ssl`). Spring Boot's **SSL bundles** load the
 stores once and hand a ready [`SSLContext`][SSLContext] to both the embedded server and HTTP clients.
 
-<img src="images/diagrams/readme-23-how-spring-boot-wires-tls-ssl-bundles-jsse.jpg" width="928" alt="How Spring Boot wires TLS (SSL bundles → JSSE)">
+<img src="images/diagrams/readme-23-how-spring-boot-wires-tls-ssl-bundles-jsse.jpg" width="908" alt="How Spring Boot wires TLS (SSL bundles → JSSE)">
 
 `service-consumer` uses its bundle three times: for Tomcat on `:9443`, for the Feign client that calls
 the producer, and for the client that fetches tokens from Keycloak. `service-producer` uses its bundle

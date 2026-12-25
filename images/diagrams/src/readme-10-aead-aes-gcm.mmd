@@ -1,7 +1,7 @@
 flowchart LR
-    K["write key<br/>(from HKDF)"] --> G["AES-256-GCM"]
-    N["nonce = write_iv ⊕ sequence#"] --> G
-    AD["associated data<br/>(record header)"] --> G
-    PT["plaintext HTTP bytes"] --> G
-    G --> CT["ciphertext"]
-    G --> TAG["16-byte auth tag"]
+    K["write key<br/>(from HKDF)"] -->|"1"| G["AES-256-GCM"]
+    N["nonce = write_iv ⊕ sequence#"] -->|"1"| G
+    AD["associated data<br/>(record header)"] -->|"1"| G
+    PT["plaintext HTTP bytes"] -->|"1"| G
+    G -->|"2"| CT["ciphertext"]
+    G -->|"2"| TAG["16-byte auth tag"]

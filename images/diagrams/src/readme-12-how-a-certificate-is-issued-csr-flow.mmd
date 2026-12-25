@@ -1,4 +1,5 @@
 sequenceDiagram
+    autonumber
     participant S as generate-certs.sh (applicant)
     participant CA as Root CA (ca.key)
     S->>S: openssl req -newkey rsa:2048 → service-producer.key (private)

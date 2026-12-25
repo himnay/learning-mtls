@@ -1,7 +1,7 @@
 flowchart LR
-    PW["password<br/>(changeit / master key)"] --> KDF["PBKDF2<br/>PRF = HMAC-SHA256/512<br/>× N iterations"]
-    SALT["random salt"] --> KDF
-    KDF --> KEY["256-bit AES key"]
-    KEY --> AES["AES-256-CBC"]
-    IV["random IV"] --> AES
-    DATA["plaintext"] --> AES --> CT["ciphertext"]
+    PW["password<br/>(changeit / master key)"] -->|"1"| KDF["PBKDF2<br/>PRF = HMAC-SHA256/512<br/>× N iterations"]
+    SALT["random salt"] -->|"1"| KDF
+    KDF -->|"2"| KEY["256-bit AES key"]
+    KEY -->|"3"| AES["AES-256-CBC"]
+    IV["random IV"] -->|"3"| AES
+    DATA["plaintext"] -->|"3"| AES -->|"4"| CT["ciphertext"]

@@ -4,8 +4,8 @@ flowchart TB
         HS["Handshake protocol<br/>negotiate version, suite, keys · authenticate peers"]
         AL["Alert protocol<br/>errors / close_notify"]
         REC["Record protocol<br/>fragment · AEAD encrypt (AES-256-GCM) · sequence numbers"]
-        HS --> REC
+        HS -->|"1"| REC
         AL --> REC
     end
     TCP["TCP :8443"]
-    HTTP --> REC --> TCP
+    HTTP -->|"2"| REC -->|"3"| TCP

@@ -1,18 +1,18 @@
 flowchart TB
-    Z["0 (no PSK)"] --> E["HKDF-Extract → Early Secret"]
-    E --> D1["Derive-Secret"]
-    ECDHE["Hybrid shared secret (JDK 27)<br/>ML-KEM-768 secret ‖ X25519 a·B = b·A"] --> H["HKDF-Extract → Handshake Secret"]
-    D1 --> H
-    H --> CHTS["client_handshake_traffic_secret"]
-    H --> SHTS["server_handshake_traffic_secret"]
-    H --> D2["Derive-Secret"] --> M["HKDF-Extract → Master Secret"]
-    M --> CATS["client_application_traffic_secret"]
-    M --> SATS["server_application_traffic_secret"]
-    CHTS --> KH["key + iv → encrypt Certificate / CertificateVerify / Finished"]
-    SHTS --> KH
-    CATS --> KA["key + iv → AES-256-GCM for HTTP records"]
-    SATS --> KA
-    TH1["transcript hash (SHA-384)<br/>ClientHello … ServerHello"] -.-> CHTS
-    TH1 -.-> SHTS
-    TH2["transcript hash (SHA-384)<br/>ClientHello … server Finished"] -.-> CATS
-    TH2 -.-> SATS
+    Z["0 (no PSK)"] -->|"1"| E["HKDF-Extract → Early Secret"]
+    E -->|"2"| D1["Derive-Secret"]
+    ECDHE["Hybrid shared secret (JDK 27)<br/>ML-KEM-768 secret ‖ X25519 a·B = b·A"] -->|"3"| H["HKDF-Extract → Handshake Secret"]
+    D1 -->|"3"| H
+    H -->|"4"| CHTS["client_handshake_traffic_secret"]
+    H -->|"4"| SHTS["server_handshake_traffic_secret"]
+    H -->|"4"| D2["Derive-Secret"] -->|"5"| M["HKDF-Extract → Master Secret"]
+    M -->|"6"| CATS["client_application_traffic_secret"]
+    M -->|"6"| SATS["server_application_traffic_secret"]
+    CHTS -->|"5"| KH["key + iv → encrypt Certificate / CertificateVerify / Finished"]
+    SHTS -->|"5"| KH
+    CATS -->|"7"| KA["key + iv → AES-256-GCM for HTTP records"]
+    SATS -->|"7"| KA
+    TH1["transcript hash (SHA-384)<br/>ClientHello … ServerHello"] -.->|"4"| CHTS
+    TH1 -.->|"4"| SHTS
+    TH2["transcript hash (SHA-384)<br/>ClientHello … server Finished"] -.->|"6"| CATS
+    TH2 -.->|"6"| SATS
