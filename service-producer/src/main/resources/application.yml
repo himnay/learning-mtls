@@ -9,10 +9,10 @@ spring:
   application:
     name: service-producer
   datasource:
-    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5434}/${DB_NAME:mtls_db}
-    username: ${DB_USERNAME:mtls}
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:postgres}
+    username: ${POSTGRES_USER:admin}
     # Jasypt-encrypted; decrypted at startup with JASYPT_ENCRYPTOR_PASSWORD (see README)
-    password: ENC(NO0tYiQShpiblv/VUfihJX9MT1/xeEAuV5taQv2avcJV+qFzwnjquEvz7qIJYZYC)
+    password: ENC(STJgcxInBJnEC6OpBxJVEgxPsj4ZujHoDWVHZFtRPCqlg0wHKZK0bJHlgH9cC9tV)
   flyway:
     enabled: true
     locations: classpath:db/migration

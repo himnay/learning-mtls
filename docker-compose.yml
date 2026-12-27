@@ -7,15 +7,15 @@ services:
     image: postgres:19  # PostgreSQL 19 GA (Debian trixie)
     container_name: mtls-postgres
     ports:
-      - "5434:5432"
+      - "5432:5432"
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-mtls_db}
-      POSTGRES_USER: ${POSTGRES_USER:-mtls}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mtls_s3cret}
+      POSTGRES_DB: postgres
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
     volumes:
       - postgres-data:/var/lib/postgresql   # PG18+: mount the parent dir (versioned subdir layout)
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mtls} -d ${POSTGRES_DB:-mtls_db}"]
+      test: ["CMD-SHELL", "pg_isready -U admin -d postgres"]
       interval: 10s
       timeout: 5s
       retries: 5
