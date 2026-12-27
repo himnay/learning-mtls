@@ -178,7 +178,6 @@ the module READMEs ([consumer](service-consumer/README.md#api), [producer](servi
 | [`service-producer`](service-producer) | mTLS server; reads greetings from PostgreSQL; CN allow-list; Jasypt-encrypted DB password; OAuth 2.0 resource server (scope `greetings.read`) | [README](service-producer/README.md) |
 | [`service-consumer`](service-consumer) | mTLS client; calls the producer with its client cert via an OpenFeign client ([`@FeignClient`][FeignClient]) on the SSL bundle, plus a client-credentials token bound to that certificate (RFC 8705); resource server for its own API (scope `hello.read`) | [README](service-consumer/README.md) |
 | [`oauth-jwt`](oauth-jwt) | Library: `KidJwtDecoder` — validates access tokens with Auth0 java-jwt, key picked by `kid` from the JWKS via jwks-rsa; `CertificateBoundTokenValidator` — RFC 8705 check of `cnf.x5t#S256` against the client certificate | [README](oauth-jwt/README.md) |
-| `docker-compose.postgres.yml` | PostgreSQL `19` for the producer (host port 5432), shared by all projects |  |
 | `docker-compose.yml` | Keycloak `26.8.2` (host ports 8180 HTTP, 8543 HTTPS with client certificates) | [20.2](#oauth2-keycloak) |
 | [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) | Realm `mtls-demo`: clients, scopes, demo user — imported on Keycloak's first start | [20.3](#oauth2-realm) |
 | `keycloak/tls/`, [`keycloak/generate-certs.sh`](keycloak/generate-certs.sh) | Keycloak's HTTPS keystore and the truststore that checks client certificates, both from the demo CA | [20.10](#oauth2-rfc8705) |
@@ -1538,7 +1537,7 @@ it. A request has to pass all four, in this order:
 
 <img src="images/diagrams/readme-22-authentication-vs-authorization.jpg" width="794" alt="Authentication vs authorization">
 
-<img src="images/tables/README/authentication-vs-authorization.webp" width="700" alt="Table: Authentication vs authorization (Authentication (TLS), Authorization (HTTP), Authentication + authorization (OAuth 2.0))">
+<img src="images/tables/README/authentication-vs-authorization.webp" width="1000" alt="Table: Authentication vs authorization (Authentication (TLS), Authorization (HTTP), Authentication + authorization (OAuth 2.0))">
 
 <details><summary>Table as text (to search, copy and use the links)</summary>
 
@@ -1742,7 +1741,7 @@ JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key java -Djavax.net.debug=ssl:handsh
 
 In an IDE, add `-Djavax.net.debug=ssl:handshake` to the run configuration's VM options.
 
-<img src="images/tables/README/server-side-tls-handshake-trace.webp" width="700" alt="Table: Server-side TLS handshake trace (Failed handshakes only, Short timeline, Full trace (-Ptls-debug))">
+<img src="images/tables/README/server-side-tls-handshake-trace.webp" width="860" alt="Table: Server-side TLS handshake trace (Failed handshakes only, Short timeline, Full trace (-Ptls-debug))">
 
 <details><summary>Table as text (to search, copy and use the links)</summary>
 
@@ -1899,15 +1898,15 @@ Reading the trace:
 | JDK 27+ | `maven.compiler.release` is 27 (from super-pom) |
 | Maven 3.9+ | Enforced by super-pom |
 | `com.org.llm:super-pom:1.2.2` in `~/.m2` | Parent POM; not on Maven Central (section 3) |
-| Docker | PostgreSQL and Keycloak via `docker compose`; Testcontainers during the build's tests |
+| PostgreSQL 19 | On `localhost:5432`, database `postgres`, user and password `admin`; all my projects share it ([install](https://www.postgresql.org/download/)) |
+| Docker | Keycloak via `docker compose`; Testcontainers during the build's tests |
 | `curl`, `jq`, OpenSSL, `keytool` (ships with the JDK) | Calling the services; reading token responses; PEM extraction; cert scripts |
 
 </details>
 
 ```bash
-# 1. PostgreSQL 19 on :5432, shared by all projects (this one uses the schema mtls), and Keycloak 26.8 on :8180 (HTTP) and :8543 (HTTPS + client certificate);
+# 1. PostgreSQL 19 has to run on :5432 (this project uses the schema mtls). Start Keycloak 26.8 on :8180 (HTTP) and :8543 (HTTPS + client certificate);
 #    imports realm mtls-demo; ~30 s
-docker compose -f docker-compose.postgres.yml up -d --wait
 docker compose up -d --wait
 
 # 2. Build, test and install the modules into ~/.m2: step 4 runs each service from its own folder,
@@ -1943,7 +1942,7 @@ curl --cacert certs/out/ca.crt -H "Authorization: Bearer $TOKEN" \
 # {"consumer":"service-consumer","callerClientId":"insomnia-client","upstream":{"message":"Bonjour, himansu !",
 #  "language":"fr","servedBy":"service-producer","callerCn":"service-consumer","callerClientId":"service-consumer","timestamp":"…"}}
 
-# 6. Stop PostgreSQL and Keycloak when done (add -v to also delete the database volume)
+# 6. Stop Keycloak when done
 docker compose down
 ```
 
@@ -2229,7 +2228,7 @@ own `greetingsToken`, fetched with a secret, isn't bound to any certificate, so 
 <a id="oauth2-keycloak"></a>
 ### <span style="color:hsl(80,80%,50%)">20.2 Keycloak in docker compose</span>
 
-<img src="images/tables/README/keycloak-in-docker-compose.webp" width="743" alt="Table: Keycloak in docker compose (Image, Command, Port, Port, KC_HOSTNAME, KC_HTTPS_KEY_STORE_FILE, KC_HTTPS_TRUST_STORE_FILE, KC_HTTPS_CLIENT_AUTH, KC_HTTP_MANAGEMENT_SCHEME, Admin, Health check, KC_LOG_LEVEL)">
+<img src="images/tables/README/keycloak-in-docker-compose.webp" width="1000" alt="Table: Keycloak in docker compose (Image, Command, Port, Port, KC_HOSTNAME, KC_HTTPS_KEY_STORE_FILE, KC_HTTPS_TRUST_STORE_FILE, KC_HTTPS_CLIENT_AUTH, KC_HTTP_MANAGEMENT_SCHEME, Admin, Health check, KC_LOG_LEVEL)">
 
 <details><summary>Table as text (to search, copy and use the links)</summary>
 
@@ -2355,7 +2354,7 @@ spring.security.oauth2.client:
       token-uri: ${oauth.mtls-token-uri}   # OAUTH_MTLS_TOKEN_URI, default https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token
 ```
 
-<img src="images/tables/README/service-consumer-as-oauth-client-tokens-for-feign.webp" width="1000" alt="Table: Service-consumer as OAuth client — tokens for Feign (Token source, Token request, Header, Errors)">
+<img src="images/tables/README/service-consumer-as-oauth-client-tokens-for-feign.webp" width="1001" alt="Table: Service-consumer as OAuth client — tokens for Feign (Token source, Token request, Header, Errors)">
 
 <details><summary>Table as text (to search, copy and use the links)</summary>
 
@@ -2660,7 +2659,7 @@ good as the original until it expires. [RFC 8705][rfc8705] (*OAuth 2.0 Mutual-TL
 Authentication and Certificate-Bound Access Tokens*) closes that gap with the certificate the client
 already has. `service-consumer` uses both of its parts:
 
-<img src="images/tables/README/rfc-8705-mtls-client-authentication-and-certificat.webp" width="700" alt="Table: RFC 8705 — mTLS client authentication and certificate-bound tokens (§2 mutual-TLS client authentication, §3 certificate-bound access tokens)">
+<img src="images/tables/README/rfc-8705-mtls-client-authentication-and-certificat.webp" width="860" alt="Table: RFC 8705 — mTLS client authentication and certificate-bound tokens (§2 mutual-TLS client authentication, §3 certificate-bound access tokens)">
 
 <details><summary>Table as text (to search, copy and use the links)</summary>
 

@@ -177,8 +177,8 @@ valid token. The full token flow is in the [root README, section 20](../README.m
 <a id="database"></a>
 ## <span style="color:hsl(165,80%,45%)">5. 🗄️ <a name="h-05-database-postgresql-flyway"><img src="images/icons/heading/README/05-database-postgresql-flyway.svg" height="36" align="middle" alt="Database — PostgreSQL + Flyway"></a></span>
 
-PostgreSQL runs from the root [docker-compose.postgres.yml](../docker-compose.postgres.yml) (PostgreSQL 19, host port **5432**), and all my projects share it. The tables are in the schema `mtls`.
-The container starts with an empty database; **Flyway owns the schema**.
+The database is the PostgreSQL 19 installed on the machine itself: `localhost:5432`, database `postgres`, user and password `admin`. All my projects share it, and the tables of this one are in the schema `mtls`. On a new machine, [install PostgreSQL](https://www.postgresql.org/download/) and create the user with `sudo -u postgres psql -c "create role admin superuser login password 'admin'"`.
+**Flyway owns the schema** and creates it at the first start.
 
 <img src="images/tables/README/database-postgresql-flyway.webp" width="700" alt="Table: Database — PostgreSQL + Flyway (V1__create_greeting_template.sql, V2__seed_greeting_template.sql)">
 
@@ -195,7 +195,7 @@ The container starts with an empty database; **Flyway owns the schema**.
 Add a language without code changes. No restart is needed, because every request reads the table:
 
 ```bash
-docker exec -e PGOPTIONS='-c search_path=mtls' shared-postgres psql -U admin -d postgres \
+PGOPTIONS='-c search_path=mtls' PGPASSWORD=admin psql -h localhost -U admin -d postgres \
   -c "INSERT INTO greeting_template (language_code, template) VALUES ('it', 'Ciao, %s!');"
 ```
 
@@ -383,9 +383,7 @@ java -cp ~/.m2/repository/org/jasypt/jasypt/1.9.3/jasypt-1.9.3.jar \
 <a id="rotating-the-db-password"></a>
 ### <span style="color:hsl(0,70%,60%)">6.6 Rotating the DB password</span>
 
-1. Change the password in PostgreSQL (`ALTER ROLE admin PASSWORD '…'`), then in `docker-compose.yml` / your
-   secret store. `POSTGRES_PASSWORD` only applies when the volume is first initialised, so `ALTER ROLE` is
-   what actually changes it.
+1. Change the password in PostgreSQL (`ALTER ROLE admin PASSWORD '…'`), then in your secret store. All my projects use this user.
 2. Encrypt the new value with the **same** master key (6.5) and replace the `ENC(...)` value.
 3. Restart the service.
 
@@ -506,7 +504,6 @@ names the Keycloak realm as authorization server, scope `greetings.read`, and
 
 ```bash
 # from the repo root
-docker compose -f docker-compose.postgres.yml up -d --wait   # PostgreSQL 19 on :5432
 docker compose up -d --wait                      # Keycloak on :8180 and :8543 (mTLS)
 mvn install -DskipTests                          # first, and after oauth-jwt changes: the run below reads oauth-jwt from ~/.m2
 
