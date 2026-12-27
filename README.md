@@ -131,6 +131,11 @@ Three things to remember:
 
 **The APIs**
 
+<img src="images/tables/README/mtls-in-one-picture.webp" width="1001" alt="Table: MTLS in one picture (service-consumer, service-consumer, service-producer, service-producer, service-producer, service-producer)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: MTLS in one picture -->
 | Service | Endpoint | Transport | Client certificate | Access token | Returns |
 |---|---|---|---|---|---|
 | service-consumer | `GET /api/v1/hello/{name}?lang={code}` | one-way TLS, `:9443` | not asked for | scope `hello.read` (`aud` service-consumer) | `HelloResponse`: `consumer`, `callerClientId`, `upstream` (the producer's greeting) |
@@ -140,10 +145,16 @@ Three things to remember:
 | service-producer | `GET /actuator/info` | mTLS | required, CN allow-listed | none | build info |
 | service-producer | `GET /.well-known/oauth-protected-resource` | mTLS | required, CN allow-listed | none | RFC 9728 metadata, `tls_client_certificate_bound_access_tokens: true` |
 
+</details>
+
 Seeded languages: `en`, `fr`, `es`, `de`, `hi`; any other `lang` gives `404`. Full status codes are in
 the module READMEs ([consumer](service-consumer/README.md#api), [producer](service-producer/README.md#api)).
 
 **Who holds what**
+
+<img src="images/tables/README/file-contains-secret-read-when-answers.webp" width="860" alt="Table: File, Contains, Secret?, Read when, Answers (ca.key, ca.crt, *-keystore.p12, truststore.p12)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | File | Contains | Secret? | Read when | Answers |
 |---|---|---|---|---|
@@ -152,19 +163,28 @@ the module READMEs ([consumer](service-consumer/README.md#api), [producer](servi
 | `*-keystore.p12` | the service's **private key** + its certificate chain | **yes**: whoever has it *is* the service | startup | "Who am I?" |
 | `truststore.p12` | only `ca.crt` | no, but tampering matters: an added CA is trusted | startup | "Do I believe the peer?" |
 
+</details>
+
 <a id="modules"></a>
 ## <span style="color:hsl(193,80%,58%)">2. 🧩 <a name="h-02-modules"><img src="images/icons/heading/README/02-modules.svg" height="36" align="middle" alt="Modules"></a></span>
 
+<img src="images/tables/README/modules.webp" width="860" alt="Table: Modules (service-producer, service-consumer, oauth-jwt, docker-compose.yml, keycloak/realm-mtls-demo.json, keycloak/tls/, keycloak/generate-certs.sh, certs/out/ (git-ignored), insomnia-certs/ca.crt)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Modules -->
 | Module | Role | Docs |
 |----|----|----|
 | [`service-producer`](service-producer) | mTLS server; reads greetings from PostgreSQL; CN allow-list; Jasypt-encrypted DB password; OAuth 2.0 resource server (scope `greetings.read`) | [README](service-producer/README.md) |
 | [`service-consumer`](service-consumer) | mTLS client; calls the producer with its client cert via an OpenFeign client ([`@FeignClient`][FeignClient]) on the SSL bundle, plus a client-credentials token bound to that certificate (RFC 8705); resource server for its own API (scope `hello.read`) | [README](service-consumer/README.md) |
 | [`oauth-jwt`](oauth-jwt) | Library: `KidJwtDecoder` — validates access tokens with Auth0 java-jwt, key picked by `kid` from the JWKS via jwks-rsa; `CertificateBoundTokenValidator` — RFC 8705 check of `cnf.x5t#S256` against the client certificate | [README](oauth-jwt/README.md) |
-| `docker-compose.yml` | PostgreSQL `19` for the producer (host port 5434); Keycloak `26.8.2` (host ports 8180 HTTP, 8543 HTTPS with client certificates) | [20.2](#oauth2-keycloak) |
+| `docker-compose.yml` | PostgreSQL `19` for the producer (host port 5432); Keycloak `26.8.2` (host ports 8180 HTTP, 8543 HTTPS with client certificates) | [20.2](#oauth2-keycloak) |
 | [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) | Realm `mtls-demo`: clients, scopes, demo user — imported on Keycloak's first start | [20.3](#oauth2-realm) |
 | `keycloak/tls/`, [`keycloak/generate-certs.sh`](keycloak/generate-certs.sh) | Keycloak's HTTPS keystore and the truststore that checks client certificates, both from the demo CA | [20.10](#oauth2-rfc8705) |
 | `certs/out/` (git-ignored) | Shared root CA (`ca.key`, `ca.crt`) + PEM copies for `curl` / `openssl`. Written by the generate scripts, or extracted from the committed stores ([Quick start](#quick-start)) | — |
 | [`insomnia-certs/ca.crt`](insomnia-certs/ca.crt) | The demo CA certificate (public), for Insomnia's CA setting ([Insomnia collection](#insomnia)) | — |
+
+</details>
 
 <a id="maven-structure"></a>
 ## <span style="color:hsl(331,80%,58%)">3. 🏗️ <a name="h-03-maven-structure"><img src="images/icons/heading/README/03-maven-structure.svg" height="36" align="middle" alt="Maven structure"></a></span>
@@ -190,11 +210,18 @@ compatible. The consumer's OpenFeign and Feign versions come from there.
 
 Each module owns a script next to its stores:
 
+<img src="images/tables/README/each-module-owns-a-script-next-to-its-stores.webp" width="700" alt="Table: Each module owns a script next to its stores (service-producer/src/main/resources/ssl/generate-certs.sh, service-consumer/src/main/resources/ssl/generate-certs.sh, keycloak/generate-certs.sh)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Each module owns a script next to its stores -->
 | Script | Writes |
 |---|---|
 | `service-producer/src/main/resources/ssl/generate-certs.sh` | `main/…/ssl/service-producer-keystore.p12`, `main/…/ssl/truststore.p12`, `test/…/ssl/service-consumer-keystore.p12`, `test/…/ssl/service-unknown-keystore.p12` |
 | `service-consumer/src/main/resources/ssl/generate-certs.sh` | `main/…/ssl/service-consumer-keystore.p12`, `main/…/ssl/truststore.p12` |
 | `keycloak/generate-certs.sh` | `keycloak/tls/keycloak-keystore.p12`, `keycloak/tls/truststore.p12` (Keycloak's HTTPS port `8543`, [20.10](#oauth2-rfc8705)) |
+
+</details>
 
 <img src="images/diagrams/readme-03-certificates-and-generate-scripts.jpg" width="997" alt="Certificates and generate scripts">
 
@@ -231,6 +258,11 @@ Things worth knowing before you run them:
 <a id="security-goals"></a>
 ## <span style="color:hsl(0,75%,60%)">5. 🛡️ <a name="h-05-security-goals-and-threat-model"><img src="images/icons/heading/README/05-security-goals-and-threat-model.svg" height="36" align="middle" alt="Security goals and threat model"></a></span>
 
+<img src="images/tables/README/security-goals-and-threat-model.webp" width="860" alt="Table: Security goals and threat model (Confidentiality, Integrity, Server authentication, Client authentication, Authorization, Client identity per request, Proof of possession, Forward secrecy, Secrets at rest)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Security goals and threat model -->
 | Goal | Meaning | Provided here by |
 |---|---|---|
 | **Confidentiality** | Only the two endpoints can read the traffic | TLS record encryption (AES-256-GCM) |
@@ -243,7 +275,13 @@ Things worth knowing before you run them:
 | **Forward secrecy** | Stolen long-term key can't decrypt past traffic | Ephemeral ECDHE key exchange: X25519, combined with post-quantum ML-KEM-768 (`X25519MLKEM768`) on JDK 27 |
 | **Secrets at rest** | DB password not readable from config | Jasypt `ENC(...)` (PBKDF2 + AES-256-CBC) |
 
+</details>
+
 <img src="images/diagrams/readme-04-security-goals-and-threat-model.jpg" width="886" alt="Security goals and threat model">
+
+<img src="images/tables/README/threat-without-mtls-control-in-this-project-what-t.webp" width="672" alt="Table: Threat, Without mTLS, Control in this project, What the attacker sees (Eavesdropping on the wire, Man-in-the-middle posing as producer, Unknown client calling producer, Valid-but-wrong service calling …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | Threat | Without mTLS | Control in this project | What the attacker sees |
 |---|---|---|---|
@@ -261,6 +299,8 @@ Things worth knowing before you run them:
 | Config file / repo leak | DB password exposed | Jasypt `ENC(...)`, master key only in env | Ciphertext only |
 | Downgrade to old TLS | Weak protocol negotiated | `enabled-protocols: TLSv1.3,TLSv1.2` | TLS 1.1 refused (`protocol_version` alert) |
 
+</details>
+
 <a id="crypto-building-blocks"></a>
 ## <span style="color:hsl(200,80%,55%)">6. 🧮 <a name="h-06-cryptographic-building-blocks"><img src="images/icons/heading/README/06-cryptographic-building-blocks.svg" height="36" align="middle" alt="Cryptographic building blocks"></a></span>
 
@@ -273,6 +313,11 @@ Everything in TLS and in Jasypt is assembled from a small set of primitives.
 
 One **shared secret key** both encrypts and decrypts. Fast (hardware AES-NI), used for bulk data.
 
+<img src="images/tables/README/symmetric-encryption-aes.webp" width="700" alt="Table: Symmetric encryption — AES (Algorithm, Block size, Key sizes, Problem)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Symmetric encryption — AES -->
 | Property | Value |
 |---|---|
 | Algorithm | AES (Rijndael), NIST standard |
@@ -280,12 +325,20 @@ One **shared secret key** both encrypts and decrypts. Fast (hardware AES-NI), us
 | Key sizes | 128 / 192 / **256** bits — this project uses AES-256 everywhere |
 | Problem | Both sides need the same key → how do they agree on it over an untrusted network? → **key exchange** (6.6) |
 
+</details>
+
 A block cipher alone only encrypts one 16-byte block, so it needs a **mode of operation**:
+
+<img src="images/tables/README/mode-how-used-in-notes.webp" width="700" alt="Table: Mode, How, Used in, Notes (CBC, GCM)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | Mode | How | Used in | Notes |
 |---|---|---|---|
 | **CBC** | each block XOR-ed with previous ciphertext block; first block with an **IV** | Jasypt, PKCS#12 | Needs padding; no built-in integrity |
 | **GCM** | counter mode + GHASH authentication tag | TLS 1.3 / 1.2 records | **AEAD** — encryption + integrity in one (6.8) |
+
+</details>
 
 <a id="asymmetric-cryptography"></a>
 ### <span style="color:hsl(80,80%,50%)">6.2 Asymmetric cryptography — RSA and elliptic curves</span>
@@ -295,11 +348,18 @@ certificate). What one key does, only the other can undo/verify.
 
 <img src="images/diagrams/readme-06-asymmetric-cryptography-rsa-and-elliptic-curves.jpg" width="1000" alt="Asymmetric cryptography — RSA and elliptic curves">
 
+<img src="images/tables/README/asymmetric-cryptography-rsa-and-elliptic-curves.webp" width="700" alt="Table: Asymmetric cryptography — RSA and elliptic curves (RSA, X25519 (ECDH on Curve25519), ECDSA / Ed25519)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Asymmetric cryptography — RSA and elliptic curves -->
 | Algorithm | Based on | Role here | Size |
 |---|---|---|---|
 | **RSA** | Difficulty of factoring large numbers | Certificate keys; signing `CertificateVerify`; CA signing certs | 2048-bit leaves, 4096-bit CA |
 | **X25519** (ECDH on Curve25519) | Elliptic-curve discrete log | Ephemeral TLS key exchange | 253-bit (~128-bit security) |
 | ECDSA / Ed25519 | Elliptic curves | Alternative cert key types (not used here) | — |
+
+</details>
 
 In TLS 1.3, **RSA is only used for signatures**, never to encrypt the session key — that job
 belongs to ECDHE, which is what gives forward secrecy.
@@ -310,11 +370,18 @@ belongs to ECDHE, which is what gives forward secrecy.
 A hash maps any input to a fixed-size **fingerprint**. One-way (can't reverse), collision-resistant
 (can't find two inputs with the same hash), avalanche (1-bit change → totally different output).
 
+<img src="images/tables/README/hash-functions-sha-2.webp" width="700" alt="Table: Hash functions — SHA-2 (SHA-256, SHA-384, SHA-512)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Hash functions — SHA-2 -->
 | Function | Output | Used for |
 |---|---|---|
 | SHA-256 | 32 bytes | Cert signatures (`sha256WithRSAEncryption`), RSA-PSS in handshake, PKCS#12 MAC, cert fingerprints |
 | SHA-384 | 48 bytes | TLS 1.3 transcript hash + HKDF for `TLS_AES_256_GCM_SHA384` |
 | SHA-512 | 64 bytes | Jasypt's HMAC-SHA512 inside PBKDF2 |
+
+</details>
 
 <a id="mac-and-hmac"></a>
 ### <span style="color:hsl(165,80%,45%)">6.4 MAC and HMAC</span>
@@ -324,12 +391,19 @@ produce or verify it, so it proves **integrity + origin** for symmetric-key hold
 
 **HMAC** builds a MAC from a hash: `HMAC(K, m) = H((K ⊕ opad) ‖ H((K ⊕ ipad) ‖ m))`.
 
+<img src="images/tables/README/mac-and-hmac.webp" width="700" alt="Table: MAC and HMAC (TLS 1.3 Finished message, HKDF (TLS key schedule), PBKDF2 (PKCS#12, Jasypt), PKCS#12 integrity MAC)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: MAC and HMAC -->
 | Where HMAC appears | Purpose |
 |---|---|
 | TLS 1.3 `Finished` message | HMAC over the whole handshake transcript — proves nobody altered any handshake message |
 | HKDF (TLS key schedule) | Extract/expand keys from the ECDHE secret |
 | PBKDF2 (PKCS#12, Jasypt) | Pseudo-random function iterated over password + salt |
 | PKCS#12 integrity MAC | HMAC-SHA256 over the whole `.p12` — detects tampering / wrong password |
+
+</details>
 
 <a id="digital-signatures"></a>
 ### <span style="color:hsl(45,80%,50%)">6.5 Digital signatures — RSA-PSS</span>
@@ -339,11 +413,18 @@ A signature is "a MAC anyone can verify": created with the **private** key, veri
 
 <img src="images/diagrams/readme-07-digital-signatures-rsa-pss.jpg" width="857" alt="Digital signatures — RSA-PSS">
 
+<img src="images/tables/README/digital-signatures-rsa-pss.webp" width="700" alt="Table: Digital signatures — RSA-PSS (CA → certificate, Server CertificateVerify, Client CertificateVerify)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Digital signatures — RSA-PSS -->
 | Signature | Where | Scheme |
 |---|---|---|
 | CA → certificate | Each cert's body signed by CA key | `sha256WithRSAEncryption` (PKCS#1 v1.5) |
 | Server `CertificateVerify` | Producer signs handshake transcript | `rsa_pss_rsae_sha256` (verified with `openssl s_client`) |
 | Client `CertificateVerify` | Consumer signs handshake transcript | `rsa_pss_rsae_sha256` |
+
+</details>
 
 **PSS** (Probabilistic Signature Scheme) adds a random salt to each signature and has a
 security proof; TLS 1.3 **requires** PSS for RSA handshake signatures (PKCS#1 v1.5 is only
@@ -371,10 +452,17 @@ certificate identities, defeating the MITM.
 
 A **KDF** turns some secret material into one or more properly-sized cryptographic keys.
 
+<img src="images/tables/README/key-derivation-hkdf-and-pbkdf2.webp" width="700" alt="Table: Key derivation — HKDF and PBKDF2 (HKDF (HMAC-based extract-and-expand, RFC 5869), PBKDF2 (PKCS#5 v2, RFC 8018))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Key derivation — HKDF and PBKDF2 -->
 | KDF | Input | Speed | Used by |
 |---|---|---|---|
 | **HKDF** (HMAC-based extract-and-expand, RFC 5869) | High-entropy secret (ECDHE output) | Fast — input is already strong | TLS 1.3 key schedule (10.6) |
 | **PBKDF2** (PKCS#5 v2, RFC 8018) | Low-entropy **password** + salt | **Deliberately slow** (iterations) to resist guessing | PKCS#12 stores (2048–10000 iters), Jasypt (1000 iters) |
+
+</details>
 
 <img src="images/diagrams/readme-09-key-derivation-hkdf-and-pbkdf2.jpg" width="1000" alt="Key derivation — HKDF and PBKDF2">
 
@@ -393,6 +481,11 @@ one step. Every TLS 1.3 record is AEAD-protected.
 <a id="salt-iv-nonce"></a>
 ### <span style="color:hsl(340,70%,60%)">6.9 Salt, IV, nonce and randomness</span>
 
+<img src="images/tables/README/salt-iv-nonce-and-randomness.webp" width="860" alt="Table: Salt, IV, nonce and randomness (Salt, IV (Initialisation Vector), Nonce (&quot;number used once&quot;), Random (ClientHello/ServerHello), Ephemeral key)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Salt, IV, nonce and randomness -->
 | Term | Secret? | Must be | Feeds | Purpose | Examples here |
 |---|---|---|---|---|---|
 | **Salt** | No — stored in clear | Random, unique per derivation | KDF (PBKDF2) | Same password → different key; defeats rainbow tables and cross-value comparison | 16 B in Jasypt `ENC`, 8–20 B in `.p12` |
@@ -401,12 +494,19 @@ one step. Every TLS 1.3 record is AEAD-protected.
 | **Random** (ClientHello/ServerHello) | No | Fresh per handshake | Key schedule | Makes every session's keys unique; anti-replay | 32 B each |
 | **Ephemeral key** | **Yes** — discarded after use | Fresh per handshake | ECDHE | Forward secrecy | X25519 key share |
 
+</details>
+
 All of these come from a **CSPRNG** ([`SecureRandom`][SecureRandom] in Java, `/dev/urandom`-backed in OpenSSL).
 Weak randomness breaks everything above it.
 
 <a id="pki"></a>
 ## <span style="color:hsl(193,80%,58%)">7. 📜 <a name="h-07-pki-keys-certificates-and-cas"><img src="images/icons/heading/README/07-pki-keys-certificates-and-cas.svg" height="36" align="middle" alt="PKI — keys, certificates and CAs"></a></span>
 
+<img src="images/tables/README/pki-keys-certificates-and-cas.webp" width="700" alt="Table: PKI — keys, certificates and CAs (Key pair, Certificate, CA, Root CA, Intermediate CA, Leaf / end-entity, PKI)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: PKI — keys, certificates and CAs -->
 | Term | What it is | In this project |
 |---|---|---|
 | **Key pair** | Private + public key (6.2) | RSA-2048 per service, RSA-4096 for the CA |
@@ -416,6 +516,8 @@ Weak randomness breaks everything above it.
 | **Intermediate CA** | CA signed by the root, used for day-to-day issuing so the root key can stay offline | not used (demo) |
 | **Leaf / end-entity** | Cert for an actual service, `CA:FALSE` | the three service certs |
 | **PKI** | The whole system: CAs, certs, policies, revocation, stores | this repo's scripts + stores |
+
+</details>
 
 <a id="chain-of-trust"></a>
 ### <span style="color:hsl(20,80%,58%)">7.1 Certificate Authority and chain of trust</span>
@@ -446,6 +548,11 @@ openssl verify -CAfile ca.crt ca.crt → OK   ← its signature checks out with 
 roots). Nobody sits above a root. The difference is **who has the root certificate in their
 truststore**:
 
+<img src="images/tables/README/q-a-is-my-ca-self-signed-am-i-acting-as-a-ca.webp" width="700" alt="Table: Q&amp;A — Is my CA self-signed? Am I acting as a CA? (Root certificate, Trusted by, How it got trusted, Signs for, Fits)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Q&A — Is my CA self-signed? Am I acting as a CA? -->
 | | `mTLS Demo Root CA` | Public CA (Let's Encrypt, DigiCert) |
 |---|---|---|
 | Root certificate | self-signed | self-signed |
@@ -453,6 +560,8 @@ truststore**:
 | How it got trusted | you put it there | yearly audits (WebTrust), CA/Browser Forum rules, browser root programs |
 | Signs for | anything you want | only names whose owner proves control (ACME challenges) |
 | Fits | internal service-to-service mTLS | public websites |
+
+</details>
 
 That's why a browser warns on `https://localhost:9443` while the producer accepts the consumer:
 the browser doesn't have your `ca.crt`, the producer's truststore does.
@@ -494,16 +603,28 @@ included.
 A certificate is a statement signed by a CA you already trust: **"this public key belongs to
 `CN=service-producer`, valid from–to, for these purposes."** The consumer then checks two things:
 
+<img src="images/tables/README/q-a-if-a-key-pair-is-enough-for-rsa-why-do-we-need.webp" width="700" alt="Table: Q&amp;A — If a key pair is enough for RSA, why do we need a certificate? (Chain leads to ca.crt in my truststore, CertificateVerify checks out with that public key)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Q&A — If a key pair is enough for RSA, why do we need a certificate? -->
 | Check | Proves | Needs |
 |---|---|---|
 | Chain leads to `ca.crt` in my truststore | this public key belongs to `service-producer` (the CA vouches for it) | **certificate** |
 | `CertificateVerify` checks out with that public key | the peer holds that key, now, in this handshake | **key pair** |
+
+</details>
 
 The attacker fails one of them either way: their own key has no certificate from your CA naming it
 `service-producer`, and with the real producer certificate they lack the private key.
 
 What a certificate carries besides the key:
 
+<img src="images/tables/README/what-a-certificate-carries-besides-the-key.webp" width="700" alt="Table: What a certificate carries besides the key (Subject / SAN (CN=service-producer, localhost), Issuer + CA signature, Validity (notBefore / notAfter), Key Usage / EKU (serverAuth, clientAuth, CA:FALSE), Serial …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What a certificate carries besides the key -->
 | Field | Why the bare key can't do it |
 |---|---|
 | Subject / SAN (`CN=service-producer`, `localhost`) | links the key to a name; hostname verification and the CN allow-list depend on it |
@@ -511,6 +632,8 @@ What a certificate carries besides the key:
 | Validity (`notBefore` / `notAfter`) | a stolen key stops working eventually |
 | Key Usage / EKU (`serverAuth`, `clientAuth`, `CA:FALSE`) | limits what the key may do; a leaf can't act as a CA |
 | Serial number | revocation (CRL / OCSP) |
+
+</details>
 
 Scale is the other reason. Without certificates every service would have to hold every other
 service's public key ahead of time: N services means N² entries, and every key rotation means
@@ -566,11 +689,18 @@ key: it carries the public key and is signed with the private key. The steps in
 cleanup: rm service-consumer.csr
 ```
 
+<img src="images/tables/README/q-a-does-the-csr-come-first.webp" width="700" alt="Table: Q&amp;A — Does the CSR come first? (service-consumer.key, service-consumer.csr, service-consumer.crt)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Q&A — Does the CSR come first? -->
 | File | Made by | With | Contains |
 |---|---|---|---|
 | `service-consumer.key` | **the service** (step 1) | random numbers | private key |
 | `service-consumer.csr` | **the service** (step 2) | its own private key signs it | "I am CN=service-consumer, here is my public key" — a request only |
 | `service-consumer.crt` | **the CA** (step 3) | `ca.key` signs it | same name and public key + SAN/EKU + issuer + validity + CA signature |
+
+</details>
 
 - **The CA never creates or sees the service's private key.** It gets the CSR and returns a
   certificate. This demo's script plays both roles on one machine; in real life the service
@@ -667,6 +797,11 @@ Certificate
 └── signatureValue             CA's RSA signature over TBSCertificate
 ```
 
+<img src="images/tables/README/x-509-certificate-anatomy.webp" width="700" alt="Table: X.509 certificate anatomy (basicConstraints, keyUsage, extendedKeyUsage, subjectAltName, subjectKeyIdentifier / authorityKeyIdentifier)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: X.509 certificate anatomy -->
 | Extension | Critical? | Meaning |
 |---|---|---|
 | `basicConstraints` | yes | `CA:FALSE` → this cert may not sign other certs. The CA has `CA:TRUE` |
@@ -674,6 +809,8 @@ Certificate
 | `extendedKeyUsage` | no | Protocol roles: `serverAuth` = may be a TLS server, `clientAuth` = may be a TLS client. Both set so one identity works in both directions |
 | `subjectAltName` | no | Names the cert is valid for — **used for hostname verification** |
 | `subjectKeyIdentifier` / `authorityKeyIdentifier` | no | Key IDs that link a cert to its issuer's key, which helps path building when a CA has several keys. OpenSSL 3 adds both automatically; the scripts don't ask for them |
+
+</details>
 
 *Critical* = a validator that doesn't understand the extension must reject the cert.
 
@@ -687,10 +824,17 @@ What the JSSE [`TrustManager`][TrustManager] does with the chain the peer sends 
 <a id="hostname-verification"></a>
 ### <span style="color:hsl(45,80%,50%)">7.5 Hostname verification — SAN vs CN</span>
 
+<img src="images/tables/README/hostname-verification-san-vs-cn.webp" width="700" alt="Table: Hostname verification — SAN vs CN (SAN (subjectAltName), CN (Common Name))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Hostname verification — SAN vs CN -->
 | Field | Checked by | Question it answers |
 |---|---|---|
 | **SAN** (`subjectAltName`) | The **client** (consumer's Feign → JDK HttpClient, `curl`) | "Is this cert valid for the host I dialled?" — `https://localhost:8443` must match `DNS:localhost` |
 | **CN** (Common Name) | Our **producer's** `ClientCertificateFilter` | "Which service is calling me?" — must be `service-consumer` |
+
+</details>
 
 The hostname belongs in the SAN. Browsers and curl's OpenSSL look there first, and browsers ignore
 the CN completely. The JDK still falls back to the CN, but only when the certificate has **no** DNS
@@ -703,12 +847,19 @@ name in its SAN, which is never the case here.
 **A:** Yes, the three service certificates do. The hostnames are in the **Subject Alternative Name
 (SAN)** field. The CA certificate has no SAN at all.
 
+<img src="images/tables/README/q-a-does-the-certificate-have-a-hostname.webp" width="700" alt="Table: Q&amp;A — Does the certificate have a hostname? (service-producer, service-consumer, service-unknown (test), mTLS Demo Root CA)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Q&A — Does the certificate have a hostname? -->
 | Certificate | Common Name (CN) | Hostnames it's valid for (SAN) |
 |---|---|---|
 | service-producer | `service-producer` | `service-producer`, `localhost`, `127.0.0.1` |
 | service-consumer | `service-consumer` | `service-consumer`, `localhost`, `127.0.0.1` |
 | service-unknown (test) | `service-unknown` | `service-unknown`, `localhost`, `127.0.0.1` |
 | mTLS Demo Root CA | `mTLS Demo Root CA` | none |
+
+</details>
 
 The generate scripts set these with `subjectAltName=DNS:${name},DNS:localhost,IP:127.0.0.1`.
 
@@ -737,12 +888,19 @@ openssl pkcs12 -in service-producer/src/main/resources/ssl/service-producer-keys
 
 A stolen key stays usable until its cert expires unless it can be **revoked**.
 
+<img src="images/tables/README/revocation-crl-and-ocsp.webp" width="700" alt="Table: Revocation — CRL and OCSP (CRL (Certificate Revocation List), OCSP, OCSP stapling, Short-lived certs)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Revocation — CRL and OCSP -->
 | Mechanism | How | Used here? |
 |---|---|---|
 | **CRL** (Certificate Revocation List) | CA publishes a signed list of revoked serials | No |
 | **OCSP** | Client asks the CA's responder "is serial X still good?" | No |
 | **OCSP stapling** | Server attaches a fresh OCSP response in the handshake | No |
 | **Short-lived certs** | Certs valid for hours/days; no revocation needed | Recommended for production (cert-manager, SPIFFE) |
+
+</details>
 
 In this demo, "revoking" a service = regenerate the CA (run all three scripts) or remove the CN
 from `mtls.allowed-client-cns`.
@@ -755,6 +913,11 @@ from `mtls.allowed-client-cns`.
 
 Same file format (PKCS#12); different **contents** and **role**.
 
+<img src="images/tables/README/keystore-vs-truststore.webp" width="700" alt="Table: Keystore vs truststore (Answers, Contains, Secret?, JSSE component, Spring Boot)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Keystore vs truststore -->
 | | Keystore | Truststore |
 |---|---|---|
 | Answers | *"Who am I?"* | *"Whom do I trust?"* |
@@ -763,7 +926,13 @@ Same file format (PKCS#12); different **contents** and **role**.
 | JSSE component | [`KeyManager`][KeyManager] — picks cert, signs `CertificateVerify` | [`TrustManager`][TrustManager] — runs path validation (7.4) |
 | Spring Boot | `spring.ssl.bundle.jks.<name>.keystore.*` + `key.alias` | `spring.ssl.bundle.jks.<name>.truststore.*` |
 
+</details>
+
 <img src="images/diagrams/readme-14-keystore-vs-truststore.jpg" width="1000" alt="Keystore vs truststore">
+
+<img src="images/tables/README/file-role-entry-alias.webp" width="700" alt="Table: File, Role, Entry, Alias (service-producer/…/ssl/service-producer-keystore.p12, service-producer/…/ssl/truststore.p12, service-consumer/…/ssl/service-consumer-keystore.p12, service-consumer/…/ssl/truststore.p12)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | File | Role | Entry | Alias |
 |---|---|---|---|
@@ -771,6 +940,8 @@ Same file format (PKCS#12); different **contents** and **role**.
 | `service-producer/…/ssl/truststore.p12` | truststore | trustedCertEntry | `mtls-demo-ca` |
 | `service-consumer/…/ssl/service-consumer-keystore.p12` | keystore | PrivateKeyEntry | `service-consumer` |
 | `service-consumer/…/ssl/truststore.p12` | truststore | trustedCertEntry | `mtls-demo-ca` |
+
+</details>
 
 #### Q&A — Are `ca.key` and `ca.crt` inside the service keystores?
 
@@ -780,12 +951,19 @@ Same file format (PKCS#12); different **contents** and **role**.
 **A:** The CA **certificate** is; the CA **key** is not. Each keystore has one `PrivateKeyEntry`
 (alias `service-consumer` / `service-producer`) with a chain of length 2:
 
+<img src="images/tables/README/q-a-are-ca-key-and-ca-crt-inside-the-service-keyst.webp" width="700" alt="Table: Q&amp;A — Are ca.key and ca.crt inside the service keystores? (The service's own private key (RSA-2048), The service's own certificate (CN=service-…), CA certificate (CN=mTLS Demo Root CA, RSA-4096), CA private …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Q&A — Are ca.key and ca.crt inside the service keystores? -->
 | Inside each keystore | |
 |---|---|
 | The service's own private key (RSA-2048) | ✅ the only private key |
 | The service's own certificate (`CN=service-…`) | ✅ its public key matches that private key |
 | CA certificate (`CN=mTLS Demo Root CA`, RSA-4096) | ✅ second entry in the chain |
 | **CA private key (`ca.key`)** | ❌ |
+
+</details>
 
 ```bash
 keytool -list -v -storepass changeit \
@@ -825,6 +1003,11 @@ they hold is different.
 
 What differs, from the real listings of the consumer's pair:
 
+<img src="images/tables/README/what-differs-from-the-real-listings-of-the-consume.webp" width="700" alt="Table: What differs, from the real listings of the consumer's pair (Entry type, Alias, Certificates, The service's own certificate (CN=service-consumer, not a CA, RSA 2048, valid for service-consumer, localhost, …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What differs, from the real listings of the consumer's pair -->
 | | `service-consumer-keystore.p12` | `truststore.p12` |
 |---|---|---|
 | Entry type | `PrivateKeyEntry` | `trustedCertEntry` |
@@ -835,6 +1018,8 @@ What differs, from the real listings of the consumer's pair:
 | Private key | ✅ 1, but `keytool -list` never prints it | ❌ none |
 | Size | 4452 B | 1750 B |
 | If it leaks | Anyone can impersonate the service | Nothing secret: public certificates only |
+
+</details>
 
 The private key is the key difference, and `keytool -list` doesn't show it. To see it, run
 `openssl pkcs12 -info -noout -in <file> -passin pass:changeit`: the keystore shows one private-key
@@ -863,11 +1048,18 @@ which needs `ca.key`, and that's in no store. The generate scripts in section 4 
 trusts only the *first* certificate of each key entry: the service's own leaf, not the CA behind
 it. Tested with the committed stores against the producer's server chain:
 
+<img src="images/tables/README/are-they-identical-can-one-be-built-from-the-other.webp" width="700" alt="Table: Are they identical? Can one be built from the other? (truststore.p12, service-consumer-keystore.p12, truststore rebuilt from the keystore (above))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Are they identical? Can one be built from the other? -->
 | Store used as truststore | Trusts | Producer's chain |
 |---|---|---|
 | `truststore.p12` | `CN=mTLS Demo Root CA` | ✅ trusted |
 | `service-consumer-keystore.p12` | `CN=service-consumer` (own leaf only) | ❌ `PKIX path building failed … unable to find valid certification path` |
 | truststore rebuilt from the keystore (above) | `CN=mTLS Demo Root CA` | ✅ trusted |
+
+</details>
 
 One PKCS#12 file *could* hold both a key entry and a separate trusted CA entry, but keeping them
 apart is the norm. The keystore is secret and per service. The truststore is public, and every
@@ -903,6 +1095,11 @@ replace it for anything real.
 <a id="file-formats"></a>
 ### <span style="color:hsl(300,70%,60%)">8.4 File formats — PEM, DER, PKCS#1/#8/#10/#12, JKS</span>
 
+<img src="images/tables/README/file-formats-pem-der-pkcs-1-8-10-12-jks.webp" width="860" alt="Table: File formats — PEM, DER, PKCS#1/#8/#10/#12, JKS (ASN.1, DER, PEM, PKCS#1, PKCS#8, PKCS#10, PKCS#5 v2, PKCS#12 (.p12 / .pfx), JKS)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: File formats — PEM, DER, PKCS#1/#8/#10/#12, JKS -->
 | Name | What it is | Where you meet it here |
 |---|---|---|
 | **ASN.1** | Abstract schema language all these structures are defined in | — |
@@ -914,6 +1111,8 @@ replace it for anything real.
 | **PKCS#5 v2** | PBKDF2 + PBES2 password-based encryption | `.p12` protection, Jasypt |
 | **PKCS#12** (`.p12` / `.pfx`) | Password-protected container of keys + certs; Java default keystore type since 9 | all `*.p12` |
 | **JKS** | Legacy Java-proprietary keystore, weaker protection | not used (Spring's `jks` bundle prefix reads PKCS12 via `type: PKCS12`) |
+
+</details>
 
 <img src="images/diagrams/readme-16-file-formats-pem-der-pkcs-1-8-10-12-jks.jpg" width="1000" alt="File formats — PEM, DER, PKCS#1/#8/#10/#12, JKS">
 
@@ -943,6 +1142,11 @@ Each layer does one job and talks only to the layers directly above and below it
 out, each layer wraps what it gets from above in its own header (**encapsulation**). On the way
 in, each layer removes its header and passes the rest up (**decapsulation**).
 
+<img src="images/tables/README/the-four-layers-at-a-glance.webp" width="860" alt="Table: The four layers at a glance (4, 3, 2, 1)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: The four layers at a glance -->
 | # | Layer | Job | Unit | Addressed by | In this call | Handled by |
 |---|---|---|---|---|---|---|
 | 4 | Application | What is said, and keeping it secret | HTTP message in TLS records | host name + path | HTTP/1.1 inside TLS 1.3 | The JVM: Spring MVC, Tomcat, JSSE [`SSLEngine`][SSLEngine] |
@@ -950,10 +1154,16 @@ in, each layer removes its header and passes the rest up (**decapsulation**).
 | 2 | Internet | Delivering packets between hosts | Packet | IP address | IPv6 `::1` → `::1` | Linux kernel (routing) |
 | 1 | Network access (network interface) | Moving frames across one link | Frame | MAC address | Loopback `lo` (one machine) | Kernel driver; network card and switch between machines |
 
+</details>
+
 TLS has no layer of its own. It runs at the bottom of the application layer: to TCP and the
 routers it is just application data on port 8443, and to HTTP it is a secure pipe. The
 seven-layer OSI model — a reference model, not what the software implements — splits the same
 work more finely, and TLS fits it only roughly:
+
+<img src="images/tables/README/osi-layer-tcp-ip-layer-in-this-call.webp" width="700" alt="Table: OSI layer, TCP/IP layer, In this call (7 Application, 6 Presentation, 5 Session, 4 Transport, 3 Network, 2 Data link, 1 Physical)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | OSI layer | TCP/IP layer | In this call |
 |---|---|---|
@@ -964,6 +1174,8 @@ work more finely, and TLS fits it only roughly:
 | 3 Network | 2 Internet | IPv6 (or IPv4) |
 | 2 Data link | 1 Network access | Loopback here; Ethernet or Wi-Fi between machines |
 | 1 Physical | 1 Network access | None on loopback; cable or radio between machines |
+
+</details>
 
 <a id="tcp-ip-application"></a>
 ### <span style="color:hsl(80,80%,50%)">9.2 Application layer — HTTP inside TLS</span>
@@ -989,12 +1201,19 @@ Accept: */*\r\n                                      13
                                                     110 bytes of HTTP
 ```
 
+<img src="images/tables/README/application-layer-http-inside-tls.webp" width="700" alt="Table: Application layer — HTTP inside TLS (HTTP request, Inner content type: the record's real type (application_data), hidden inside the encryption, AES-256-GCM: the ciphertext is as long as the plaintext, plus a …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Application layer — HTTP inside TLS -->
 | Step | Bytes added | Total |
 |---|---|---|
 | HTTP request | — | 110 |
 | Inner content type: the record's real type (`application_data`), hidden inside the encryption | +1 | 111 |
 | AES-256-GCM: the ciphertext is as long as the plaintext, plus a 16-byte authentication tag | +16 | 127, shown in the trace as `READ: TLSv1.2 application_data, length = 127` |
 | Record header: type, legacy version `0x0303`, length | +5 | **132 bytes handed to TCP** |
+
+</details>
 
 The same +17 explains every encrypted record in the trace. The client's `Finished` is 52 bytes
 (4-byte message header + 48-byte HMAC-SHA384) and arrives as a 69-byte record. Its
@@ -1136,6 +1355,11 @@ The HTTP request from 9.6 on its way down curl's stack and back up the producer'
 
 <img src="images/diagrams/readme-18-encapsulation-byte-by-byte.jpg" width="870" alt="Encapsulation byte by byte">
 
+<img src="images/tables/README/encapsulation-byte-by-byte.webp" width="700" alt="Table: Encapsulation byte by byte (HTTP, TLS, TCP, IP, Network access)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Encapsulation byte by byte -->
 | Layer | Adds | What the header holds (this call) | Size so far |
 |---|---|---|---|
 | HTTP | — | `GET /api/v1/greetings/himansu?lang=fr HTTP/1.1` and three headers | 110 B |
@@ -1144,12 +1368,19 @@ The HTTP request from 9.6 on its way down curl's stack and back up the producer'
 | IP | 40-byte IPv6 header (IPv4: 20) | `::1 → ::1`, next header 6 (TCP), hop limit | 204 B |
 | Network access | Loopback: never leaves the kernel. Ethernet: 14-byte header + 4-byte checksum | MAC addresses, EtherType `0x86DD` (IPv6) | 222 B on Ethernet |
 
+</details>
+
 Only 110 of the 222 bytes on an Ethernet wire are the request itself, and an observer can read
 none of those 110.
 
 <a id="tcp-ip-debugging"></a>
 ### <span style="color:hsl(193,80%,58%)">9.8 What each layer reveals, and how each one fails</span>
 
+<img src="images/tables/README/what-each-layer-reveals-and-how-each-one-fails.webp" width="860" alt="Table: What each layer reveals, and how each one fails (4 Application — HTTP, 4 Application — TLS, 3 Transport — TCP, 2 Internet — IP, 1 Network access)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What each layer reveals, and how each one fails -->
 | Layer | An on-path observer sees | Typical failure → error | Look with |
 |---|---|---|---|
 | 4 Application — HTTP | Nothing: method, path, headers and body are encrypted | `401` (no or invalid token), `403` (CN not allow-listed, or scope missing), `404`, `502` from the consumer | `curl -v` (`>` and `<` lines), service logs |
@@ -1157,6 +1388,8 @@ none of those 110.
 | 3 Transport — TCP | Ports, sequence numbers, timing, sizes | Nothing listening on the port: the kernel answers `SYN` with `RST`, so `Connection refused` (curl `7`). A firewall drops the `SYN`: timeout (curl `28`) | `ss -ltnp 'sport = :8443'`, `ss -tn` |
 | 2 Internet — IP | Source and destination addresses | `Network is unreachable`, `No route to host` (curl `7`) | `ip addr`, `ip route get 127.0.0.1`, `ping` |
 | 1 Network access | MAC addresses, on the local link only | Link down, Wi-Fi dropped; only between machines | `ip link`, `ethtool` |
+
+</details>
 
 To see all four layers of real packets at once, capture the loopback interface with
 `sudo tcpdump -i lo -nn 'tcp port 8443'` or Wireshark. The IP and TCP headers are in clear,
@@ -1182,6 +1415,11 @@ TLS sits between HTTP and TCP ([section 9](#tcp-ip-model)). This section covers 
 Both are enabled (`enabled-protocols: TLSv1.3,TLSv1.2`); TLS 1.3 is preferred and is what the
 services negotiate. TLS 1.1 and below are refused.
 
+<img src="images/tables/README/tls-1-2-vs-tls-1-3.webp" width="700" alt="Table: TLS 1.2 vs TLS 1.3 (Round trips before data, Key exchange, Handshake encryption, Cipher modes, RSA signature, Key derivation, Suite naming)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: TLS 1.2 vs TLS 1.3 -->
 | | TLS 1.2 | TLS 1.3 |
 |---|---|---|
 | Round trips before data | 2-RTT | **1-RTT** |
@@ -1191,6 +1429,8 @@ services negotiate. TLS 1.1 and below are refused.
 | RSA signature | PKCS#1 v1.5 allowed | **RSA-PSS** required |
 | Key derivation | PRF | HKDF with a clear key schedule |
 | Suite naming | `ECDHE-RSA-AES256-GCM-SHA384` (kx + auth + cipher + hash) | `TLS_AES_256_GCM_SHA384` (cipher + hash only; kx/auth negotiated separately) |
+
+</details>
 
 <a id="cipher-suites"></a>
 ### <span style="color:hsl(300,70%,60%)">10.3 Cipher suite anatomy</span>
@@ -1218,6 +1458,11 @@ results except the key exchange group: they don't implement the post-quantum hyb
 `X25519MLKEM768`, so both columns negotiate plain `x25519` there. JDK 25.0.5 and later have it and
 negotiate `X25519MLKEM768` like JDK 27 (checked on 25.0.5.1).
 
+<img src="images/tables/README/what-this-project-actually-negotiates.webp" width="860" alt="Table: What this project actually negotiates (Protocol, Cipher suite, Key exchange group, Server signature, Client signature (CertificateVerify), Server key, Client CAs requested by producer, TLS 1.1 attempt)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What this project actually negotiates -->
 | Parameter | Consumer (JDK) → Producer | `openssl s_client` → Producer | `-tls1_2` forced |
 |---|---|---|---|
 | Protocol | **TLSv1.3** | TLSv1.3 | TLSv1.2 |
@@ -1229,11 +1474,18 @@ negotiate `X25519MLKEM768` like JDK 27 (checked on 25.0.5.1).
 | Client CAs requested by producer | `certificate_authorities` extension: `CN=mTLS Demo Root CA, O=com.org` | `CN=mTLS Demo Root CA, O=com.org` | same |
 | TLS 1.1 attempt | — | refused — alert 70 `protocol_version` | — |
 
+</details>
+
 <a id="the-mtls-handshake"></a>
 ### <span style="color:hsl(45,80%,50%)">10.5 The mTLS handshake step by step (TLS 1.3)</span>
 
 <img src="images/diagrams/readme-20-the-mtls-handshake-step-by-step-tls-1-3.jpg" width="1000" alt="The mTLS handshake step by step (TLS 1.3)">
 
+<img src="images/tables/README/the-mtls-handshake-step-by-step-tls-1-3.webp" width="860" alt="Table: The mTLS handshake step by step (TLS 1.3) (1–2, 3, 4, 5–6, 7, 8–10, 11–12)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: The mTLS handshake step by step (TLS 1.3) -->
 | Step | Message | Why it matters |
 |---|---|---|
 | 1–2 | Hello messages + key shares | Agree on TLS 1.3 and `TLS_AES_256_GCM_SHA384`; exchange ephemeral key shares (X25519MLKEM768 on JDK 27: X25519 plus post-quantum ML-KEM-768). HKDF turns the shared secret into the traffic keys ([10.6](#key-schedule)) |
@@ -1243,6 +1495,8 @@ negotiate `X25519MLKEM768` like JDK 27 (checked on 25.0.5.1).
 | 7 | Server Finished | HMAC over all messages — detects any tampering with the handshake |
 | 8–10 | Client Certificate + CertificateVerify + Finished | The "mutual" in mTLS — same proof, other direction. The producer checks no host name, because a client has none to match |
 | 11–12 | Application data | HTTP inside AES-256-GCM records. Only now can the producer check the CN and the token ([section 11](#authn-vs-authz)) |
+
+</details>
 
 <a id="key-schedule"></a>
 ### <span style="color:hsl(260,60%,65%)">10.6 TLS 1.3 key schedule</span>
@@ -1256,6 +1510,11 @@ sides derive different keys and the handshake fails.
 <a id="tls-alerts"></a>
 ### <span style="color:hsl(0,70%,60%)">10.7 TLS alerts and what they mean</span>
 
+<img src="images/tables/README/tls-alerts-and-what-they-mean.webp" width="860" alt="Table: TLS alerts and what they mean (Client sends no cert to producer, Client cert not signed by the demo CA (e.g. self-signed rogue), Consumer truststore lacks producer's CA, Host not in SAN, Expired cert, TLS 1.1 …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: TLS alerts and what they mean -->
 | Situation | Alert | What you see |
 |---|---|---|
 | Client sends no cert to producer | TLS 1.3: `certificate_required` (116) · TLS 1.2: `bad_certificate` (42) | `curl: (56) … tlsv13 alert certificate required` · Java [`SSLHandshakeException`][SSLHandshakeException] → consumer `502` |
@@ -1267,6 +1526,8 @@ sides derive different keys and the handshake fails.
 | Tampered record | `bad_record_mac` (20) | connection reset |
 | CA-trusted cert, CN not allow-listed | *(no alert — TLS succeeded)* | HTTP `403` |
 
+</details>
+
 <a id="authn-vs-authz"></a>
 ## <span style="color:hsl(120,60%,45%)">11. 🧷 <a name="h-11-authentication-vs-authorization"><img src="images/icons/heading/README/11-authentication-vs-authorization.svg" height="36" align="middle" alt="Authentication vs authorization"></a></span>
 
@@ -1276,11 +1537,18 @@ it. A request has to pass all four, in this order:
 
 <img src="images/diagrams/readme-22-authentication-vs-authorization.jpg" width="794" alt="Authentication vs authorization">
 
+<img src="images/tables/README/authentication-vs-authorization.webp" width="700" alt="Table: Authentication vs authorization (Authentication (TLS), Authorization (HTTP), Authentication + authorization (OAuth 2.0))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Authentication vs authorization -->
 | Layer | Mechanism | Config | Failure |
 |---|---|---|---|
 | Authentication (TLS) | Path validation against truststore | `server.ssl.client-auth: need`, truststore | Handshake alert |
 | Authorization (HTTP) | CN extracted via [`LdapName`][LdapName] from `jakarta.servlet.request.X509Certificate` | `mtls.allowed-client-cns` | `403` |
 | Authentication + authorization (OAuth 2.0) | Keycloak JWT: signature by `kid`, `iss`, `exp`, `aud`, binding to the client certificate; then scope `greetings.read` | `spring.security.oauth2.resourceserver.jwt.*`, `SecurityConfig` | `401` / `403` |
+
+</details>
 
 The certificate says which machine connected; the token says which OAuth client is calling and
 what it may do. [Section 20](#oauth2) walks through the token side.
@@ -1300,6 +1568,11 @@ the consumer supplies its own [`feign.Client`][Client]
 ([consumer README](service-consumer/README.md#how-the-consumer-does-mutual-tls)). When exactly the
 files are read is in the consumer's [12.4](service-consumer/README.md#qa-stores-at-startup).
 
+<img src="images/tables/README/how-spring-boot-wires-tls-ssl-bundles-jsse.webp" width="700" alt="Table: How Spring Boot wires TLS (SSL bundles → JSSE) (spring.ssl.bundle.jks..keystore.location/password/type, spring.ssl.bundle.jks..key.alias, spring.ssl.bundle.jks..truststore.*, …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: How Spring Boot wires TLS (SSL bundles → JSSE) -->
 | Config | Effect |
 |---|---|
 | `spring.ssl.bundle.jks.<n>.keystore.location/password/type` | Load identity store |
@@ -1308,6 +1581,8 @@ files are read is in the consumer's [12.4](service-consumer/README.md#qa-stores-
 | `spring.ssl.bundle.jks.<n>.options.enabled-protocols` | Restrict TLS versions |
 | `server.ssl.bundle` | Server uses this bundle |
 | `server.ssl.client-auth` | `none` / `want` (ask, don't require) / **`need`** (require) |
+
+</details>
 
 #### Q&A — IntelliJ says `key` is not expected here. Is it in the wrong place?
 
@@ -1336,11 +1611,18 @@ spring:
 - **Binding it proves it.** Loading this `application.yml` with Spring Boot's own `Binder` and
   building the bundle with `PropertiesSslBundle` gave:
 
+  <img src="images/tables/README/q-a-intellij-says-key-is-not-expected-here-is-it-i.webp" width="700" alt="Table: Q&amp;A — IntelliJ says key is not expected here. Is it in the wrong place? (The YAML as it is, Same path, alias set to nope, key moved under keystore:)">
+
+  <details><summary>Table as text (to search, copy and use the links)</summary>
+
+  <!-- title: Q&A — IntelliJ says key is not expected here. Is it in the wrong place? -->
   | Case | `key.alias` Boot read | Result |
   |---|---|---|
   | The YAML as it is | `service-producer` | `SSLContext` built with that key |
   | Same path, alias set to `nope` | `nope` | `Keystore does not contain alias 'nope'` |
   | `key` moved under `keystore:` | `null` | `SSLContext` built, the alias silently ignored |
+
+  </details>
 
   The second row shows that Spring Boot reads the alias from exactly this path. The third row is
   the real trap: a misplaced property raises no error, and it only "works" because the keystore
@@ -1370,10 +1652,17 @@ If `JASYPT_ENCRYPTOR_PASSWORD` is unset **or** wrong, startup aborts with the sa
 `Failed to bind properties under 'spring.datasource.password'` error; see
 [troubleshooting](service-producer/README.md#jasypt-troubleshooting).
 
+<img src="images/tables/README/secrets-at-rest-jasypt-enc.webp" width="700" alt="Table: Secrets at rest — Jasypt ENC(...) (Password in git, CI logs, container images, config dumps, Cheap offline guessing (salt + iterations))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Secrets at rest — Jasypt ENC(...) -->
 | Protects | Doesn't protect |
 |---|---|
 | Password in git, CI logs, container images, config dumps | Attacker who also has the master key |
 | Cheap offline guessing (salt + iterations) | Heap dump of the running JVM |
+
+</details>
 
 <a id="jasypt-symmetric"></a>
 ### <span style="color:hsl(20,80%,58%)">13.1 Is Jasypt symmetric? — Jasypt vs mTLS</span>
@@ -1387,11 +1676,18 @@ can't be reversed.
 
 Compared with the mTLS part of this project:
 
+<img src="images/tables/README/compared-with-the-mtls-part-of-this-project.webp" width="700" alt="Table: Compared with the mTLS part of this project (Keys, Crypto, Who can decrypt)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Compared with the mTLS part of this project -->
 | | Jasypt `ENC(...)` | mTLS |
 |---|---|---|
 | Keys | One shared secret (the master password) | A key pair per service: private key kept secret, public key in the certificate |
 | Crypto | Symmetric only (AES-256-CBC) | Asymmetric (RSA, ECDHE) to prove identity and agree a key, then symmetric (AES-256-GCM) for the data |
 | Who can decrypt | Anyone holding the master password | Only the two ends of that connection |
+
+</details>
 
 <a id="inspecting-the-material"></a>
 ## <span style="color:hsl(193,80%,58%)">14. 🔍 <a name="h-14-inspecting-and-debugging"><img src="images/icons/heading/README/14-inspecting-and-debugging.svg" height="36" align="middle" alt="Inspecting and debugging"></a></span>
@@ -1445,11 +1741,18 @@ JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key java -Djavax.net.debug=ssl:handsh
 
 In an IDE, add `-Djavax.net.debug=ssl:handshake` to the run configuration's VM options.
 
+<img src="images/tables/README/server-side-tls-handshake-trace.webp" width="700" alt="Table: Server-side TLS handshake trace (Failed handshakes only, Short timeline, Full trace (-Ptls-debug))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Server-side TLS handshake trace -->
 | Want | Set | Output |
 |---|---|---|
 | Failed handshakes only | `logging.level.org.apache.tomcat.util.net.NioEndpoint.handshake: debug` (a normal logging level; works in `application.yml`) | One entry per failed handshake: client IP and port, and the [`SSLHandshakeException`][SSLHandshakeException] |
 | Short timeline | JVM `-Djavax.net.debug` (empty value) and `logging.level.javax.net.ssl: debug` | One line per handshake step, in the normal log format. The message contents are dropped |
 | Full trace (`-Ptls-debug`) | JVM `-Djavax.net.debug=ssl:handshake` | Every handshake message with all its fields, on stderr (not through Logback). About 850 lines per new connection, plus about 5,000 at startup |
+
+</details>
 
 A successful mTLS call to the producer (from Insomnia or curl), reduced to the message headlines
 (recorded on a JDK 25 update from before October 2026):
@@ -1495,6 +1798,11 @@ Reading the trace:
 <a id="production-hardening"></a>
 ## <span style="color:hsl(0,75%,60%)">15. 🏭 <a name="h-15-production-hardening-checklist"><img src="images/icons/heading/README/15-production-hardening-checklist.svg" height="36" align="middle" alt="Production hardening checklist"></a></span>
 
+<img src="images/tables/README/production-hardening-checklist.webp" width="671" alt="Table: Production hardening checklist (CA, Cert lifetime, Revocation, Stores, Hot reload, Protocols, Authorization, Jasypt master key, Inbound to consumer, Keycloak, Client secrets, Access tokens, Token endpoint over …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Production hardening checklist -->
 | Area | Demo | Production |
 |---|---|---|
 | CA | Self-signed root, key on disk | Offline root + online intermediate; HSM/KMS-backed (Vault PKI, AWS Private CA, cert-manager) |
@@ -1512,9 +1820,16 @@ Reading the trace:
 | Token endpoint over TLS | HTTPS with client certificate on `localhost:8543` for `service-consumer`; plain HTTP on `localhost:8180` for discovery, JWKS and the secret-based clients | HTTPS only, one listener with `https-client-auth=request`; the services trust Keycloak's CA |
 | TLS termination | Tomcat terminates TLS, so the producer sees the client certificate itself | A gateway or mesh in front must forward the verified client certificate, and the service must accept it only from that proxy; otherwise certificate-bound tokens can't be checked |
 
+</details>
+
 <a id="glossary"></a>
 ## <span style="color:hsl(260,60%,65%)">16. 📖 <a name="h-16-glossary"><img src="images/icons/heading/README/16-glossary.svg" height="36" align="middle" alt="Glossary"></a></span>
 
+<img src="images/tables/README/glossary.webp" width="671" alt="Table: Glossary (AEAD, AES, aud / azp / iss / exp, CA, CBC, Certificate-bound token, Client credentials grant, CN, cnf, CSPRNG, CSR, DPoP, ECDHE, EKU, Forward secrecy, GCM, HKDF, HMAC, Introspection, IV, JSSE, JWK / …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Glossary -->
 | Term | Meaning |
 |---|---|
 | **AEAD** | Authenticated Encryption with Associated Data — encrypt + integrity-protect in one operation (AES-GCM) |
@@ -1568,9 +1883,16 @@ Reading the trace:
 | **X25519** | ECDH on Curve25519 |
 | **X.509** | Certificate format standard |
 
+</details>
+
 <a id="quick-start"></a>
 ## <span style="color:hsl(120,60%,45%)">17. 🚀 <a name="h-17-quick-start"><img src="images/icons/heading/README/17-quick-start.svg" height="36" align="middle" alt="Quick start"></a></span>
 
+<img src="images/tables/README/quick-start.webp" width="700" alt="Table: Quick start (JDK 27+, Maven 3.9+, com.org.llm:super-pom:1.2.2 in ~/.m2, Docker, curl, jq, OpenSSL, keytool (ships with the JDK))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Quick start -->
 | Prerequisite | Why |
 |---|---|
 | JDK 27+ | `maven.compiler.release` is 27 (from super-pom) |
@@ -1579,8 +1901,10 @@ Reading the trace:
 | Docker | PostgreSQL and Keycloak via `docker compose`; Testcontainers during the build's tests |
 | `curl`, `jq`, OpenSSL, `keytool` (ships with the JDK) | Calling the services; reading token responses; PEM extraction; cert scripts |
 
+</details>
+
 ```bash
-# 1. PostgreSQL 19 on :5434, Keycloak 26.8 on :8180 (HTTP) and :8543 (HTTPS + client certificate);
+# 1. PostgreSQL 19 on :5432, Keycloak 26.8 on :8180 (HTTP) and :8543 (HTTPS + client certificate);
 #    imports realm mtls-demo; ~30 s
 docker compose up -d --wait
 
@@ -1656,6 +1980,11 @@ Splunk reads the folder `logs` of this repo. `mvn spring-boot:run` always writes
 <a id="maven-commands"></a>
 ## <span style="color:hsl(30,80%,55%)">18. 🔨 <a name="h-18-maven-commands"><img src="images/icons/heading/README/18-maven-commands.svg" height="36" align="middle" alt="Maven commands"></a></span>
 
+<img src="images/tables/README/maven-commands.webp" width="860" alt="Table: Maven commands (mvn verify, mvn install, mvn -pl oauth-jwt verify, mvn package -DskipTests, JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key mvn -pl service-producer spring-boot:run, mvn -pl service-consumer …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Maven commands -->
 | Command | What it does |
 |---|---|
 | `mvn verify` | Build all three modules, run unit + Testcontainers integration tests (Docker required) |
@@ -1667,6 +1996,8 @@ Splunk reads the folder `logs` of this repo. `mvn spring-boot:run` always writes
 | `JASYPT_ENCRYPTOR_PASSWORD=mtls-demo-master-key mvn -pl service-producer spring-boot:run -Ptls-debug` | Run the producer with a full TLS handshake trace on stderr ([14.1](#tls-handshake-trace)). Works the same for the consumer |
 | `mvn -Psecurity-scan verify` | OWASP dependency check (profile from super-pom; reads `NVD_API_KEY`, which dependency-check strongly recommends setting) |
 | `mvn -Pmutation-test test` | PIT mutation testing (profile from super-pom) |
+
+</details>
 
 `MtlsIntegrationTest` ends in `Test`, so Surefire runs it in the `test` phase. That means
 `mvn test` and `mvn package` need Docker too, unless you pass `-DskipTests`.
@@ -1749,11 +2080,18 @@ is how `service-consumer` logs in ([20.10](#oauth2-rfc8705)).
 In the same *Manage Certificates* dialog, click **Add Client Certificate** three times and use the
 **PFX or PKCS12** tab. `<repo>` is the absolute path of your clone.
 
+<img src="images/tables/README/add-the-client-certificates-required-for-producer.webp" width="860" alt="Table: Add the client certificates — required for producer calls (localhost:8443, 127.0.0.1:8443, localhost:8543)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Add the client certificates — required for producer calls -->
 | Host (exactly this) | File | Passphrase | Used by folder | Acts as |
 |---|---|---|---|---|
 | `localhost:8443` | `<repo>/service-consumer/src/main/resources/ssl/service-consumer-keystore.p12` | `changeit` | *mTLS as service-consumer* | `CN=service-consumer`: allowed |
 | `127.0.0.1:8443` | `<repo>/service-producer/src/test/resources/ssl/service-unknown-keystore.p12` | `changeit` | *mTLS as service-unknown* | `CN=service-unknown`: trusted CA, not allow-listed |
 | `localhost:8543` | `<repo>/service-consumer/src/main/resources/ssl/service-consumer-keystore.p12`, the same file as for `localhost:8443` | `changeit` | *Keycloak — 2.* `service-consumer` token, *Keycloak — 4.* introspection as `service-consumer` | `CN=service-consumer`: logs in with `tls_client_auth`; `consumerToken` is bound to this certificate |
+
+</details>
 
 **Use the same file for `localhost:8543` and `localhost:8443`.** Keycloak binds `consumerToken` to
 the certificate of the token request, and the producer accepts the token only from that certificate.
@@ -1767,17 +2105,29 @@ committed PKCS#12 stores directly, so client certificates need no PEM conversion
 
 Check it after adding both:
 
+<img src="images/tables/README/check-it-after-adding-both.webp" width="700" alt="Table: Check it after adding both (mTLS as service-consumer → GET — Greeting (fr), mTLS as service-unknown → GET — Producer Health, mTLS as service-unknown → GET — Greeting with a valid token (403 Forbidden))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Check it after adding both -->
 | Folder → request | Expected |
 |---|---|
 | *mTLS as service-consumer* → **GET — Greeting (fr)** | `200`, `callerCn` and `callerClientId` = `service-consumer` |
 | *mTLS as service-unknown* → **GET — Producer Health** | `200`: health skips the CN check |
 | *mTLS as service-unknown* → **GET — Greeting with a valid token (403 Forbidden)** | `403`. This is intended: the certificate is from the trusted CA, but its CN isn't on the producer's allow-list. The valid token doesn't help: the CN check runs first |
 
+</details>
+
 For successful greeting calls, use the *mTLS as service-consumer* folder (`localhost:8443`).
 
 <a id="insomnia-folders"></a>
 ### <span style="color:hsl(165,80%,45%)">19.4 Folders and expected results</span>
 
+<img src="images/tables/README/folders-and-expected-results.webp" width="860" alt="Table: Folders and expected results (service-consumer — one-way TLS + bearer token, service-producer — mTLS as service-consumer + bearer token, service-producer — mTLS as service-unknown, service-producer — no client …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Folders and expected results -->
 | Folder | Host | Client certificate | Token | Shows |
 |---|---|---|---|---|
 | service-consumer — one-way TLS + bearer token | `localhost:9443` | none needed | `helloToken` | `200` with `callerClientId` and `upstream.callerCn`, upstream `404`, OAuth 2.0 tab, actuator, RFC 9728 metadata |
@@ -1787,9 +2137,16 @@ For successful greeting calls, use the *mTLS as service-consumer* folder (`local
 | OAuth 2.0 — rejected tokens | both | as above | none, wrong `aud`, forged, not certificate-bound | `401` with `WWW-Authenticate` |
 | Keycloak — 1. … 5. | `localhost:8180`; `localhost:8543` for `service-consumer` | none (HTTP); the consumer keystore on `:8543` | `adminToken` etc. | discovery, every grant, introspection, revocation, Admin REST API ([20.8](#oauth2-insomnia)) |
 
+</details>
+
 <a id="insomnia-troubleshooting"></a>
 ### <span style="color:hsl(0,70%,60%)">19.5 Troubleshooting</span>
 
+<img src="images/tables/README/troubleshooting.webp" width="720" alt="Table: Troubleshooting (SSL peer certificate or SSH remote key was not OK, Failure when receiving data from the peer on :8443, Problem with the local SSL certificate, Couldn't connect to server, 403 from the producer …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Troubleshooting -->
 | Insomnia error | Cause | Fix |
 |---|---|---|
 | `SSL peer certificate or SSH remote key was not OK` | No CA certificate, disabled, or a different CA (curl error 60) | 19.2: add `insomnia-certs/ca.crt`, enable it, compare fingerprints |
@@ -1803,8 +2160,14 @@ For successful greeting calls, use the *mTLS as service-consumer* folder (`local
 | `Couldn't connect to server` on `:8180`, or a template error naming a token request | Keycloak not running, so a chained token request failed | `docker compose up -d --wait` |
 | `500` from a service for every token | The service can't reach Keycloak to download the JWKS | Start Keycloak; check `OAUTH_ISSUER_URI` |
 
+</details>
+
 To see where a request failed, open the response's **Timeline** tab. For a producer request with
 only the CA certificate configured, it shows:
+
+<img src="images/tables/README/timeline-line-meaning.webp" width="700" alt="Table: Timeline line, Meaning (SSL certificate verify ok, TLS handshake, Request CERT (13), (OUT), TLS handshake, Certificate (11) with no (OUT) … CERT verify (15) after it, tlsv13 alert certificate required)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | Timeline line | Meaning |
 |---|---|
@@ -1812,6 +2175,8 @@ only the CA certificate configured, it shows:
 | `TLS handshake, Request CERT (13)` | The producer asks for a client certificate |
 | `(OUT), TLS handshake, Certificate (11)` with no `(OUT) … CERT verify (15)` after it | No client certificate matched the host, so Insomnia sent an empty one |
 | `tlsv13 alert certificate required` | The producer rejected the handshake. Add the client certificates (19.3) |
+
+</details>
 
 The Timeline shows only the client's side. To see the producer's side of the same handshake,
 restart the producer with the `tls-debug` profile ([14.1](#tls-handshake-trace)). With no client
@@ -1837,6 +2202,11 @@ skip both trips to Keycloak.
 
 The producer checks, in this order:
 
+<img src="images/tables/README/the-producer-checks-in-this-order.webp" width="700" alt="Table: The producer checks, in this order (1, 2, 3, 4, 5, 6)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: The producer checks, in this order -->
 | # | Check | Where | Failure |
 |---|---|---|---|
 | 1 | Client certificate chains to the demo CA | Tomcat, `client-auth: need` | TLS alert, no HTTP response |
@@ -1845,6 +2215,8 @@ The producer checks, in this order:
 | 4 | `aud` contains `service-producer` | `KidJwtDecoder` | `401` |
 | 5 | `cnf.x5t#S256` is the SHA-256 thumbprint of the client certificate (RFC 8705) | `CertificateBoundTokenValidator`, run by `KidJwtDecoder` ([20.10](#oauth2-rfc8705)) | `401` |
 | 6 | Scope `greetings.read` | `SecurityConfig`: `hasAuthority("SCOPE_greetings.read")` | `403` |
+
+</details>
 
 The response names both identities: `callerCn` from the certificate, `callerClientId` from the
 token's `azp`. RFC 8705 ties them together: the token carries the thumbprint of the certificate it
@@ -1855,6 +2227,11 @@ own `greetingsToken`, fetched with a secret, isn't bound to any certificate, so 
 <a id="oauth2-keycloak"></a>
 ### <span style="color:hsl(80,80%,50%)">20.2 Keycloak in docker compose</span>
 
+<img src="images/tables/README/keycloak-in-docker-compose.webp" width="743" alt="Table: Keycloak in docker compose (Image, Command, Port, Port, KC_HOSTNAME, KC_HTTPS_KEY_STORE_FILE, KC_HTTPS_TRUST_STORE_FILE, KC_HTTPS_CLIENT_AUTH, KC_HTTP_MANAGEMENT_SCHEME, Admin, Health check, KC_LOG_LEVEL)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Keycloak in docker compose -->
 | Setting | Value | Why |
 |---|---|---|
 | Image | `quay.io/keycloak/keycloak:26.8.2` | Latest release |
@@ -1869,6 +2246,8 @@ own `greetingsToken`, fetched with a secret, isn't bound to any certificate, so 
 | Health check | `GET /health/ready` on management port `9000`, via bash `/dev/tcp` | The image has no `curl`. `docker compose up --wait` waits for it |
 | `KC_LOG_LEVEL` | `info` | `KC_LOG_LEVEL=info,org.keycloak.services:debug docker compose up -d keycloak` logs why a token was refused |
 
+</details>
+
 There is no volume: `docker compose down` throws Keycloak's data away and the next `up` imports
 the realm again. After editing the realm file, run `docker compose up -d --force-recreate keycloak`.
 
@@ -1879,6 +2258,11 @@ the realm again. After editing the realm file, run `docker compose up -d --force
 and its audience mapper puts the API's name into `aud`. So a token can only reach an API whose
 scope the client was allowed to request.
 
+<img src="images/tables/README/the-mtls-demo-realm.webp" width="700" alt="Table: The mtls-demo realm (greetings.read, hello.read, basic, profile, email, roles, service_account, kc-admin-api)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: The mtls-demo realm -->
 | Scope | Adds to the access token | Grants |
 |---|---|---|
 | `greetings.read` | `scope: greetings.read`, `aud: service-producer` | `GET /api/v1/greetings/**` on the producer |
@@ -1886,8 +2270,14 @@ scope the client was allowed to request.
 | `basic`, `profile`, `email`, `roles`, `service_account` | `sub`, user claims, roles, `client_id` | Keycloak built-ins, spelled out in the file ([20.9](#oauth2-gotchas)) |
 | `kc-admin-api` | `aud: http://localhost:8180/admin/realms/mtls-demo` | Required by the Admin REST API since Keycloak 26.8 |
 
+</details>
+
 **Clients.** A *default* scope is always in the token. An *optional* scope is added only when the
 token request asks for it with `scope=`.
+
+<img src="images/tables/README/client-type-secret-grants-default-api-scope-option.webp" width="1000" alt="Table: Client, Type, Secret, Grants, Default API scope, Optional, Used by (service-consumer, insomnia-client, untrusted-client, service-producer, mtls-admin, insomnia-public)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | Client | Type | Secret | Grants | Default API scope | Optional | Used by |
 |---|---|---|---|---|---|---|
@@ -1897,6 +2287,8 @@ token request asks for it with `scope=`.
 | `service-producer` | confidential, no grant | `service-producer-secret` | — | — | — | token introspection as the producer |
 | `mtls-admin` | confidential; service account with `realm-management/realm-admin` | `mtls-admin-secret` | client credentials | `kc-admin-api` | — | Admin REST API without a user password |
 | `insomnia-public` | public | — | authorization code (+ PKCE), device, password | `hello.read` | `greetings.read` | user flows; user `demo` / `demo` |
+
+</details>
 
 `service-consumer` has `greetings.read` only as optional scope, so the application asks for it
 explicitly (`scope: greetings.read` in its `application.yml`). Least privilege: a token holds only
@@ -1961,12 +2353,19 @@ spring.security.oauth2.client:
       token-uri: ${oauth.mtls-token-uri}   # OAUTH_MTLS_TOKEN_URI, default https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token
 ```
 
+<img src="images/tables/README/service-consumer-as-oauth-client-tokens-for-feign.webp" width="1000" alt="Table: Service-consumer as OAuth client — tokens for Feign (Token source, Token request, Header, Errors)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Service-consumer as OAuth client — tokens for Feign -->
 | Piece | Class | Does |
 |---|---|---|
 | Token source | `ProducerClientConfig#producerAuthorizedClientManager` | [`AuthorizedClientServiceOAuth2AuthorizedClientManager`][AuthorizedClientServiceOAuth2AuthorizedClientManager] with the client-credentials provider. Works outside any HTTP request. Keeps the token in the `OAuth2AuthorizedClientService` and fetches a new one when less than 60 s remain |
 | Token request | `ProducerClientConfig#mtlsTokenEndpoint` | [`RestClientClientCredentialsTokenResponseClient`][RestClientClientCredentialsTokenResponseClient] on a `RestClient` over the **same SSL bundle as Feign**, so the certificate Keycloak binds the token to is the one the producer sees. `setParametersConverter(new DefaultOAuth2TokenRequestParametersConverter<>())` keeps the default form (`client_id`, no `Authorization` header) and lifts the guard that otherwise refuses `tls_client_auth` ([20.9](#oauth2-gotchas)) |
 | Header | `ProducerFeignConfiguration#producerBearerTokenInterceptor` | Feign [`RequestInterceptor`][RequestInterceptor]: adds `Authorization: Bearer <token>` to every producer call, next to the client certificate the SSL bundle already supplies |
 | Errors | `UpstreamExceptionHandler` | Keycloak down or the certificate refused → [`OAuth2AuthorizationException`][OAuth2AuthorizationException] → `502` `Could not obtain an access token for service-producer` |
+
+</details>
 
 The provider has a `token-uri` and no `issuer-uri`. An `issuer-uri` would make Boot read Keycloak's
 discovery document at startup, so the consumer could not start while Keycloak is down.
@@ -2002,6 +2401,11 @@ curl -s $KC/certs | jq -c '.keys[] | {kid, use, alg}'
 
 <img src="images/diagrams/readme-27-token-validation-by-kid-auth0-java-jwt-jwks-rsa.jpg" width="1000" alt="Token validation by kid — Auth0 java-jwt + jwks-rsa">
 
+<img src="images/tables/README/token-validation-by-kid-auth0-java-jwt-jwks-rsa.webp" width="860" alt="Table: Token validation by kid — Auth0 java-jwt + jwks-rsa (Key rotation, Key removed, Made-up kids, Algorithm confusion, Encryption key, Keycloak down, Startup)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Token validation by kid — Auth0 java-jwt + jwks-rsa -->
 | Concern | How it is handled |
 |---|---|
 | Key rotation | Keycloak adds a key with a new `kid`. The first token signed with it misses the cache, and jwks-rsa downloads the JWKS again |
@@ -2011,6 +2415,8 @@ curl -s $KC/certs | jq -c '.keys[] | {kid, use, alg}'
 | Encryption key | Keycloak's `use: enc` key (RSA-OAEP) is never accepted for signatures |
 | Keycloak down | Downloading discovery or the JWKS fails with a plain `JwtException`, not `BadJwtException`. Spring answers `500`: a server problem, not a bad token. Keys already cached keep working until the 10 hours are up; after that, valid tokens get `500` too until Keycloak is back. A Keycloak that accepts the connection but never answers counts as down after 5 seconds |
 | Startup | Nothing is downloaded until the first token arrives, so both services start without Keycloak |
+
+</details>
 
 `oauth-jwt` has its own unit tests (`KidJwtDecoderTest`, no Docker) against `FakeIssuer`:
 a JDK `HttpServer` serving a discovery document and a JWKS, which signs Keycloak-shaped tokens.
@@ -2034,6 +2440,11 @@ with**:
 Tampering is the same: change `scope` or `aud` in a real token's payload and the `kid` is still
 right, but the signature no longer matches the changed bytes → `401`.
 
+<img src="images/tables/README/q-a-can-a-forged-token-use-a-real-kid.webp" width="700" alt="Table: Q&amp;A — Can a forged token use a real kid? (Real kid, own private key, alg: HS256, HMAC keyed with the RSA public key, alg: none, no signature, jku / x5u / jwk header pointing to the attacker's key, kid of …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Q&A — Can a forged token use a real kid? -->
 | Attack | Idea | Why it fails in `KidJwtDecoder` |
 |---|---|---|
 | Real `kid`, own private key | hope the lookup is the only check | signature check with Keycloak's public key fails |
@@ -2042,6 +2453,8 @@ right, but the signature no longer matches the changed bytes → `401`.
 | `jku` / `x5u` / `jwk` header pointing to the attacker's key | "verify me with this key instead" | ignored: keys only come from the configured issuer's JWKS |
 | `kid` of Keycloak's encryption key (`use: enc`) | use a real key meant for something else | rejected, not a signing key |
 | Thousands of made-up `kid`s | make the service hammer Keycloak | unknown `kid` → `401`; downloads capped at about 10 a minute |
+
+</details>
 
 `KidJwtDecoderTest.publishedKidWithWrongPrivateKeyFailsSignatureCheck` is exactly this case.
 
@@ -2054,6 +2467,11 @@ key; anyone with the public key can check the signature but can't make one.
 
 A JWT is `header.payload.signature`, each part base64url-encoded:
 
+<img src="images/tables/README/a-jwt-is-header-payload-signature-each-part-base64.webp" width="700" alt="Table: A JWT is header.payload.signature, each part base64url-encoded (Key, Input, Step 1, Step 2, Result)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: A JWT is header.payload.signature, each part base64url-encoded -->
 | | Keycloak (signs) | Producer (verifies) |
 |---|---|---|
 | Key | **private** key, never leaves Keycloak | **public** key `n`, `e` from the JWKS |
@@ -2061,6 +2479,8 @@ A JWT is `header.payload.signature`, each part base64url-encoded:
 | Step 1 | SHA-256 hash | SHA-256 hash |
 | Step 2 | padded hash ^ private exponent `d` mod `n` → signature | signature ^ `e` mod `n` → the padded hash Keycloak signed |
 | Result | `signature` part of the token | compare the two hashes: equal → valid |
+
+</details>
 
 Making a signature that comes out right under `^e mod n` needs `d`; getting `d` from `n` and `e`
 means factoring a 2048-bit number. Checking needs only `n` and `e`, which are public. So the
@@ -2100,18 +2520,32 @@ that `kid`?**
 
 **A:** Mostly. Keycloak provides **both** ends of the match:
 
+<img src="images/tables/README/a-mostly-keycloak-provides-both-ends-of-the-match.webp" width="860" alt="Table: Keycloak provides both ends of the match (Token header kid, JWKS entry kid)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Keycloak provides both ends of the match -->
 | Where | Put there by | Example |
 |---|---|---|
 | Token header `kid` | Keycloak, when it signs with its active private key | `{"alg":"RS256","kid":"_6XW7WPUbOCX…"}` |
 | JWKS entry `kid` | Keycloak, publishing its public keys at `/protocol/openid-connect/certs` | `{"kid":"_6XW7WPUbOCX…","kty":"RSA","alg":"RS256","use":"sig","n":…,"e":…}` |
 
+</details>
+
 The validator only matches them; it never chooses a `kid` itself. And the validator is whichever
 service **receives** the token:
 
+<img src="images/tables/README/q-a-who-provides-the-kid-the-validator-matches.webp" width="700" alt="Table: Q&amp;A — Who provides the kid the validator matches? (hello.read, greetings.read)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Q&A — Who provides the kid the validator matches? -->
 | Token | Fetched by | Sent to | Validated by |
 |---|---|---|---|
 | `hello.read` | Insomnia / curl (`insomnia-client`) | service-consumer | **service-consumer** (`aud` = service-consumer) |
 | `greetings.read` | **service-consumer** (client credentials) | service-producer | **service-producer** (`aud` = service-producer) |
+
+</details>
 
 The consumer validates inbound tokens but just forwards its own outbound token; the producer
 validates that one.
@@ -2126,6 +2560,11 @@ holds several keys. Keycloak publishes one for signatures (`RS256`, `use: sig`) 
 `401` means "no valid token": the `WWW-Authenticate` header says why. `403` means "valid token,
 but not allowed" (or, on the producer, an unknown certificate CN).
 
+<img src="images/tables/README/status-codes-401-vs-403.webp" width="735" alt="Table: Status codes — 401 vs 403 (No Authorization header, untrusted-client token (no aud of ours), helloToken sent to the producer, Token whose kid is not in the JWKS, Expired token, Token without cnf (not …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Status codes — 401 vs 403 -->
 | Request | Status | `WWW-Authenticate` / body |
 |---|---|---|
 | No `Authorization` header | `401` | `Bearer` |
@@ -2140,6 +2579,8 @@ but not allowed" (or, on the producer, an unknown certificate CN).
 | Valid token without the scope | `403` | `error="insufficient_scope"` |
 | Valid token, certificate CN `service-unknown` (producer) | `403` | Boot's error JSON, from `ClientCertificateFilter` |
 | Keycloak unreachable and the key not cached yet | `500` | server error |
+
+</details>
 
 With Keycloak's settings, a token cannot carry `aud: service-producer` without `greetings.read`,
 because the same scope adds both. So the `403 insufficient_scope` case only shows up in the tests
@@ -2156,6 +2597,11 @@ The producer's document names the Keycloak realm as authorization server and say
 
 The collection carries five Keycloak folders, 52 requests in all:
 
+<img src="images/tables/README/the-collection-carries-five-keycloak-folders-52-re.webp" width="700" alt="Table: The collection carries five Keycloak folders, 52 requests in all (1. Discovery and keys, 2. Token endpoint: client credentials, 3. Token endpoint: user flows, 4. Introspection, userinfo, revocation, logout, 5. …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: The collection carries five Keycloak folders, 52 requests in all -->
 | Folder | Requests |
 |---|---|
 | 1. Discovery and keys | OpenID configuration, RFC 8414 metadata, UMA 2.0 configuration, JWKS, realm public info |
@@ -2163,6 +2609,8 @@ The collection carries five Keycloak folders, 52 requests in all:
 | 3. Token endpoint: user flows | authorization code + PKCE (Insomnia's OAuth 2.0 tab, browser login), password grant, refresh token, device authorization + polling, pushed authorization request (PAR) |
 | 4. Introspection, userinfo, revocation, logout | introspect as `service-consumer` (mTLS, `:8543`) / `service-producer` / a client outside `aud` (`active: false`), userinfo, revoke, logout |
 | 5. Admin REST API | admin token, server info, realms, realm, keys, clients, client by `clientId`, client secret, service-account user, client scopes, session stats, users (list, count, create, find, reset password, sessions, delete), realm roles (list, create, delete), login events, admin events, log out all |
+
+</details>
 
 **Token chaining.** The service folders don't paste tokens. Environment variables hold Insomnia
 *response* tags: `helloToken` reads `$.access_token` from the last response of
@@ -2177,6 +2625,11 @@ fetched with the client certificate configured for that host, so it is bound to 
 <a id="oauth2-gotchas"></a>
 ### <span style="color:hsl(0,70%,60%)">20.9 Gotchas found while building this</span>
 
+<img src="images/tables/README/gotchas-found-while-building-this.webp" width="781" alt="Table: Gotchas found while building this (Access tokens without sub; the Admin API refuses tokens, Admin API 401 even with realm-admin; debug log Expected audience not available in the token, Introspection returns …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Gotchas found while building this -->
 | Symptom | Cause | Fix in this repo |
 |---|---|---|
 | Access tokens without `sub`; the Admin API refuses tokens | A realm import that lists `clientScopes` replaces **all** built-in scopes | The file defines `basic` (`sub`), `profile`, `email`, `roles` (with *audience resolve*), `service_account`, `kc-admin-api` |
@@ -2195,6 +2648,8 @@ fetched with the client certificate configured for that host, so it is bound to 
 | Producer `401` `x5t#S256 … does not match` from Insomnia | `localhost:8543` and `localhost:8443` use different `CN=service-consumer` keystores | The same `.p12` for both hosts ([19.3](#insomnia-client-certificates)) |
 | Mermaid cuts a sequence-diagram label at `x5t` | `#` starts a comment in a sequence diagram | Write `#35;`: `x5t#35;S256` |
 
+</details>
+
 <a id="oauth2-rfc8705"></a>
 ### <span style="color:hsl(140,60%,45%)">20.10 RFC 8705 — mTLS client authentication and certificate-bound tokens</span>
 
@@ -2203,15 +2658,26 @@ good as the original until it expires. [RFC 8705][rfc8705] (*OAuth 2.0 Mutual-TL
 Authentication and Certificate-Bound Access Tokens*) closes that gap with the certificate the client
 already has. `service-consumer` uses both of its parts:
 
+<img src="images/tables/README/rfc-8705-mtls-client-authentication-and-certificat.webp" width="700" alt="Table: RFC 8705 — mTLS client authentication and certificate-bound tokens (§2 mutual-TLS client authentication, §3 certificate-bound access tokens)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: RFC 8705 — mTLS client authentication and certificate-bound tokens -->
 | RFC 8705 | What it means | Here |
 |---|---|---|
 | §2 mutual-TLS client authentication | The client proves who it is to the token endpoint with its certificate in the TLS handshake, instead of a secret. `tls_client_auth` (§2.1): a CA-issued certificate whose subject is registered for the client. `self_signed_tls_client_auth` (§2.2): a registered self-signed certificate | `tls_client_auth` on Keycloak's HTTPS port `8543`. The Keycloak client is `client-x509` with subject `O=com.org,CN=service-consumer`, issued by the demo CA. `service-consumer` has no secret |
 | §3 certificate-bound access tokens | The authorization server writes the SHA-256 thumbprint of that certificate into the token, `"cnf": {"x5t#S256": "…"}`. A resource server accepts the token only on a mutual-TLS connection made with the same certificate | Keycloak binds every `service-consumer` token (`tls.client.certificate.bound.access.tokens`). The producer accepts **only** bound tokens and compares the thumbprint with its handshake certificate |
 
+</details>
+
 ![RFC 8705 in learning-mtls: service-consumer logs in to Keycloak's mTLS token endpoint with its certificate, gets a token bound to it, and calls service-producer with the same certificate; a copied token sent with another certificate gets 401](docs/images/rfc8705-sequence.png)
 
 *Source: [`docs/diagrams/rfc8705-sequence.mmd`](docs/diagrams/rfc8705-sequence.mmd). After editing it,
 run [`docs/diagrams/render.sh`](docs/diagrams/render.sh): mermaid-cli through `npx`, with the local Chrome.*
+
+<img src="images/tables/README/step-what-happens.webp" width="860" alt="Table: Step, What happens (1, 2, 3, 4, 5–6, 7, 8–10)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | Step | What happens |
 |---|---|
@@ -2223,7 +2689,13 @@ run [`docs/diagrams/render.sh`](docs/diagrams/render.sh): mermaid-cli through `n
 | 7 | `200`, `callerCn` and `callerClientId` both `service-consumer` |
 | 8–10 | Someone with a copy of the token and another trusted certificate, even one with `CN=service-consumer`, passes TLS and the CN check, and gets `401`: the thumbprints differ |
 
+</details>
+
 **Where each part lives**
+
+<img src="images/tables/README/where-what-it-does.webp" width="860" alt="Table: Where, What it does (docker-compose.yml, keycloak/generate-certs.sh, keycloak/realm-mtls-demo.json, service-consumer: application.yml, service-consumer: ProducerClientConfig, service-consumer: SecurityConfig, …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | Where | What it does |
 |---|---|
@@ -2236,6 +2708,8 @@ run [`docs/diagrams/render.sh`](docs/diagrams/render.sh): mermaid-cli through `n
 | [`oauth-jwt`](oauth-jwt/README.md) | `CertificateBoundTokenValidator`, plus `KidJwtDecoder#setJwtValidator` to run it after signature, `iss`, `exp` and `aud` |
 | `service-producer`: `SecurityConfig`, `MtlsProperties` | The validator in required mode (`mtls.require-certificate-bound-tokens: true`); RFC 9728 metadata with `tls_client_certificate_bound_access_tokens: true` |
 | [`insomnia-collection.json`](insomnia-collection.json) | `consumerToken` from `:8543` with `tls_client_auth`, used by the producer folder; negative requests for an unbound token and a login without a certificate ([19.3](#insomnia-client-certificates)) |
+
+</details>
 
 The Keycloak client, from the realm file:
 

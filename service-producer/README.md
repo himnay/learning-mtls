@@ -36,6 +36,11 @@
 <a id="stack"></a>
 ## <span style="color:hsl(278,80%,58%)">1. 🧰 <a name="h-01-stack"><img src="images/icons/heading/README/01-stack.svg" height="36" align="middle" alt="Stack"></a></span>
 
+<img src="images/tables/README/stack.webp" width="860" alt="Table: Stack (Java, Spring Boot, Web, TLS, Persistence, Migrations, Secret encryption, OAuth 2.0, Boilerplate, Dev loop, Tests, Build)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Stack -->
 | Component         | Version / Detail                                                        |
 |-------------------|-------------------------------------------------------------------------|
 | Java              | 27 (`maven.compiler.release` from super-pom; needs JDK 27+)             |
@@ -50,6 +55,8 @@
 | Dev loop          | Spring Boot DevTools (auto-restart)                                     |
 | Tests             | JUnit Jupiter 6, Testcontainers 2 (PostgreSQL), RestClient              |
 | Build             | Maven 3.9+                                                              |
+
+</details>
 
 <a id="what-this-service-does"></a>
 ## <span style="color:hsl(56,80%,50%)">2. 🎯 <a name="h-02-what-this-service-does"><img src="images/icons/heading/README/02-what-this-service-does.svg" height="36" align="middle" alt="What this service does"></a></span>
@@ -74,6 +81,11 @@ The handshake itself, message by message, is in the [root README, 10.5](../READM
 <a id="features-used"></a>
 ## <span style="color:hsl(193,80%,58%)">3. ✨ <a name="h-03-features-used"><img src="images/icons/heading/README/03-features-used.svg" height="36" align="middle" alt="Features used"></a></span>
 
+<img src="images/tables/README/features-used.webp" width="671" alt="Table: Features used (Spring Boot SSL bundle (spring.ssl.bundle.jks.service-producer), server.ssl.client-auth: need, CN allow-list filter, OAuth 2.0 resource server, @ConfigurationProperties record, Spring Data JDBC …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Features used -->
 | Feature | Where | Why |
 |---|---|---|
 | **Spring Boot SSL bundle** (`spring.ssl.bundle.jks.service-producer`) | `application.yml` | One named bundle holds keystore + truststore + protocol options; the server references it via `server.ssl.bundle`. |
@@ -91,6 +103,8 @@ The handshake itself, message by message, is in the [root README, 10.5](../READM
 | **Actuator `info` / `health`** | `management.*`, `info.app.*` | Build, git, Java, OS and app metadata at `/actuator/info`. |
 | **Custom banner** | `src/main/resources/banner.txt` | Shows service name, Boot/Java versions, port and client-auth mode at startup. |
 
+</details>
+
 <a id="how-mutual-tls-is-enforced"></a>
 ## <span style="color:hsl(331,80%,58%)">4. 🔐 <a name="h-04-how-mutual-tls-is-enforced"><img src="images/icons/heading/README/04-how-mutual-tls-is-enforced.svg" height="36" align="middle" alt="How mutual TLS is enforced"></a></span>
 
@@ -99,12 +113,19 @@ The handshake itself, message by message, is in the [root README, 10.5](../READM
 This module's own identity is `CN=service-producer`. The two test keystores hold the identities of the
 clients the integration test plays:
 
+<img src="images/tables/README/key-material.webp" width="700" alt="Table: Key material (src/main/resources/ssl/service-producer-keystore.p12, src/main/resources/ssl/truststore.p12, src/test/resources/ssl/service-consumer-keystore.p12, src/test/resources/ssl/service-unknown-keystore.p12)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Key material -->
 | File | Contains | Used for |
 |---|---|---|
 | `src/main/resources/ssl/service-producer-keystore.p12` | private key + cert `CN=service-producer` (SAN `localhost`, `127.0.0.1`, `service-producer`) + CA cert | Server identity presented to callers |
 | `src/main/resources/ssl/truststore.p12` | demo root CA certificate only | Validating client certificates |
 | `src/test/resources/ssl/service-consumer-keystore.p12` | key + cert `CN=service-consumer`, issued by **this** module's script. It's a separate key pair from the consumer module's own keystore | Integration test: allowed client |
 | `src/test/resources/ssl/service-unknown-keystore.p12` | CA-signed, `CN=service-unknown` | Integration test: trusted but forbidden |
+
+</details>
 
 Regenerate with this module's own script (shares the root CA in `../certs/out` with the consumer's script):
 
@@ -122,6 +143,11 @@ is explained in [root README — PKI, keystores, TLS handshake](../README.md#pki
 
 A request passes three components, and each one rejects something the one before it can't see:
 
+<img src="images/tables/README/the-checks-in-order.webp" width="860" alt="Table: The checks, in order (L4 / TLS, L7 / HTTP, L7 / OAuth 2.0, L7 / OAuth 2.0, L7 / OAuth 2.0)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: The checks, in order -->
 | Layer | Component | Rejects | Result for caller |
 |---|---|---|---|
 | L4 / TLS | Tomcat + `client-auth: need` | no client cert, self-signed cert, cert from another CA, expired cert | handshake failure (`curl` exit 56, Java [`SSLHandshakeException`][SSLHandshakeException]) |
@@ -129,6 +155,8 @@ A request passes three components, and each one rejects something the one before
 | L7 / OAuth 2.0 | Spring Security + `KidJwtDecoder` | no token; bad signature or unknown `kid`; wrong `iss`/`aud`; expired | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
 | L7 / OAuth 2.0 | `CertificateBoundTokenValidator`, run by `KidJwtDecoder` | token without `cnf.x5t#S256`, or bound to another certificate (RFC 8705) | `401` with `WWW-Authenticate: Bearer error="invalid_token"` |
 | L7 / OAuth 2.0 | `SecurityConfig` | valid token without scope `greetings.read` | `403` (`insufficient_scope`) |
+
+</details>
 
 Tomcat's check is standard X.509 path validation ([root README, 7.4](../README.md#path-validation)) against `truststore.p12`. It walks the
 presented cert's issuer chain and confirms it ends at the demo root CA entry. It then checks that
@@ -149,18 +177,25 @@ valid token. The full token flow is in the [root README, section 20](../README.m
 <a id="database"></a>
 ## <span style="color:hsl(165,80%,45%)">5. 🗄️ <a name="h-05-database-postgresql-flyway"><img src="images/icons/heading/README/05-database-postgresql-flyway.svg" height="36" align="middle" alt="Database — PostgreSQL + Flyway"></a></span>
 
-PostgreSQL runs from the root [`docker-compose.yml`](../docker-compose.yml) (`postgres:19`, host port **5434**).
+PostgreSQL runs from the root [`docker-compose.yml`](../docker-compose.yml) (`postgres:19`, host port **5432**).
 The container starts with an empty database; **Flyway owns the schema**.
 
+<img src="images/tables/README/database-postgresql-flyway.webp" width="700" alt="Table: Database — PostgreSQL + Flyway (V1__create_greeting_template.sql, V2__seed_greeting_template.sql)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Database — PostgreSQL + Flyway -->
 | Migration | Purpose |
 |---|---|
 | `V1__create_greeting_template.sql` | `greeting_template(language_code PK, template, created_at)` with a CHECK that `template` contains `%s` |
 | `V2__seed_greeting_template.sql`   | Seeds `en`, `fr`, `es`, `de`, `hi` |
 
+</details>
+
 Add a language without code changes. No restart is needed, because every request reads the table:
 
 ```bash
-docker exec mtls-postgres psql -U mtls -d mtls_db \
+docker exec mtls-postgres psql -U admin -d postgres \
   -c "INSERT INTO greeting_template (language_code, template) VALUES ('it', 'Ciao, %s!');"
 ```
 
@@ -175,7 +210,7 @@ To keep it reproducible, ship the row as a new migration instead (e.g. `V3__add_
 ```yaml
 spring:
   datasource:
-    password: ENC(NO0tYiQShpiblv/VUfihJX9MT1/xeEAuV5taQv2avcJV+qFzwnjquEvz7qIJYZYC)
+    password: ENC(STJgcxInBJnEC6OpBxJVEgxPsj4ZujHoDWVHZFtRPCqlg0wHKZK0bJHlgH9cC9tV)
 
 jasypt:
   encryptor:
@@ -185,10 +220,17 @@ jasypt:
     iv-generator-classname: org.jasypt.iv.RandomIvGenerator
 ```
 
+<img src="images/tables/README/configuration.webp" width="700" alt="Table: Configuration (Plaintext DB password, Master key (JASYPT_ENCRYPTOR_PASSWORD))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Configuration -->
 | Value | Demo setting |
 |---|---|
-| Plaintext DB password | `mtls_s3cret` (same as `docker-compose.yml`) |
+| Plaintext DB password | `admin` (same as `docker-compose.yml`) |
 | Master key (`JASYPT_ENCRYPTOR_PASSWORD`) | `mtls-demo-master-key` |
+
+</details>
 
 The master key has **no default**. If the env var is missing, Spring leaves the placeholder
 unresolved, Jasypt uses the literal text `${JASYPT_ENCRYPTOR_PASSWORD}` as the key, decryption
@@ -229,10 +271,15 @@ The Base64 payload of our value decodes to **48 bytes**:
 ```
 ┌──────────── 16 bytes ───────────┬──────────── 16 bytes ───────────┬──────────── 16 bytes ───────────┐
 │ salt (random, per encryption)   │ IV (random, RandomIvGenerator)  │ AES-256-CBC ciphertext          │
-│                                 │                                 │ "mtls_s3cret" + PKCS#5 padding  │
+│                                 │                                 │ "admin" + PKCS#5 padding        │
 └─────────────────────────────────┴─────────────────────────────────┴─────────────────────────────────┘
 ```
 
+<img src="images/tables/README/what-is-inside-enc.webp" width="700" alt="Table: What is inside ENC(...) (1, 2, 3, 4, 5)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What is inside ENC(...) -->
 | Step | Encrypt (CLI / plugin) | Decrypt (application startup) |
 |---|---|---|
 | 1 | generate random 16-byte **salt** | read first 16 bytes → salt |
@@ -240,6 +287,8 @@ The Base64 payload of our value decodes to **48 bytes**:
 | 3 | key = PBKDF2-HMAC-SHA512(master key, salt, 1000 iterations) → 256-bit | same derivation → same key |
 | 4 | ciphertext = AES-256-CBC(key, IV, plaintext) | plaintext = AES-256-CBC⁻¹(key, IV, ciphertext) |
 | 5 | output Base64(salt ‖ IV ‖ ciphertext) → wrap in `ENC(...)` | — |
+
+</details>
 
 Consequences:
 
@@ -256,6 +305,11 @@ Consequences:
 `PBEWITHHMACSHA512ANDAES_256` is a recipe made of several standard primitives. Each one
 solves a specific problem:
 
+<img src="images/tables/README/crypto-building-blocks-explained.webp" width="671" alt="Table: Crypto building blocks explained (Master key (password), PBE (Password-Based Encryption, PKCS#5 v2), PBKDF2 (Key Derivation Function), HMAC-SHA512, Salt, Iterations (key-obtention-iterations), AES-256, CBC …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Crypto building blocks explained -->
 | Building block | What it is | Problem it solves | Value here |
 |---|---|---|---|
 | **Master key** (password) | Human-chosen secret, `JASYPT_ENCRYPTOR_PASSWORD` | Something only the operator knows | `mtls-demo-master-key` |
@@ -267,8 +321,10 @@ solves a specific problem:
 | **AES-256** | Symmetric block cipher, 128-bit blocks, 256-bit key | Actual confidentiality of the data | key from PBKDF2 |
 | **CBC mode** (Cipher Block Chaining) | Each plaintext block is XOR-ed with the previous ciphertext block before encryption | Identical plaintext blocks don't produce identical ciphertext blocks | — |
 | **IV** (Initialisation Vector) | Random "previous block" for the first CBC block, stored in clear | Same key + same plaintext → different ciphertext; hides repeated values | 16 random bytes ([`RandomIvGenerator`][RandomIvGenerator]) |
-| **PKCS#5/#7 padding** | Pads plaintext to a multiple of 16 bytes | AES-CBC only encrypts whole blocks | `mtls_s3cret` (11 B) + 5 pad bytes = 16 B |
+| **PKCS#5/#7 padding** | Pads plaintext to a multiple of 16 bytes | AES-CBC only encrypts whole blocks | `admin` (5 B) + 11 pad bytes = 16 B |
 | **Base64** | Binary-to-text encoding | Lets the bytes live inside YAML | 48 bytes → 64 chars |
+
+</details>
 
 **Salt vs IV** — both are random, public and stored with the ciphertext, but they feed
 different stages: the **salt** changes the *key* (KDF input); the **IV** changes the
@@ -279,11 +335,17 @@ DB password to log in to PostgreSQL, so it must be reversible → encryption, no
 
 **What this protects against / what it does not**
 
+<img src="images/tables/README/protects-does-not-protect.webp" width="700" alt="Table: ✅ Protects, ❌ Does not protect (Password leaking through git history, code review, screenshots, CI logs of application.yml, Accidental exposure of config files or container images, Offline brute force being …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
 | ✅ Protects | ❌ Does not protect |
 |---|---|
 | Password leaking through git history, code review, screenshots, CI logs of `application.yml` | An attacker who also has `JASYPT_ENCRYPTOR_PASSWORD` |
 | Accidental exposure of config files or container images | Heap dumps / debuggers on the running JVM (plaintext is in memory) |
 | Offline brute force being cheap (salt + iterations) | A weak master key — choose a long random one |
+
+</details>
 
 <a id="encrypt-decrypt-a-value"></a>
 ### <span style="color:hsl(165,80%,45%)">6.5 Encrypt / decrypt a value</span>
@@ -303,12 +365,12 @@ Decrypt (verify what a committed value contains):
 ```bash
 java -cp ~/.m2/repository/org/jasypt/jasypt/1.9.3/jasypt-1.9.3.jar \
   org.jasypt.intf.cli.JasyptPBEStringDecryptionCLI \
-  input='NO0tYiQShpiblv/VUfihJX9MT1/xeEAuV5taQv2avcJV+qFzwnjquEvz7qIJYZYC' \
+  input='STJgcxInBJnEC6OpBxJVEgxPsj4ZujHoDWVHZFtRPCqlg0wHKZK0bJHlgH9cC9tV' \
   password="$JASYPT_ENCRYPTOR_PASSWORD" \
   algorithm=PBEWITHHMACSHA512ANDAES_256 \
   ivGeneratorClassName=org.jasypt.iv.RandomIvGenerator keyObtentionIterations=1000
 # ----OUTPUT----
-# mtls_s3cret
+# admin
 ```
 
 - Pass only the text inside `ENC(` … `)`.
@@ -321,7 +383,7 @@ java -cp ~/.m2/repository/org/jasypt/jasypt/1.9.3/jasypt-1.9.3.jar \
 <a id="rotating-the-db-password"></a>
 ### <span style="color:hsl(0,70%,60%)">6.6 Rotating the DB password</span>
 
-1. Change the password in PostgreSQL (`ALTER ROLE mtls PASSWORD '…'`), then in `docker-compose.yml` / your
+1. Change the password in PostgreSQL (`ALTER ROLE admin PASSWORD '…'`), then in `docker-compose.yml` / your
    secret store. `POSTGRES_PASSWORD` only applies when the volume is first initialised, so `ALTER ROLE` is
    what actually changes it.
 2. Encrypt the new value with the **same** master key (6.5) and replace the `ENC(...)` value.
@@ -333,10 +395,17 @@ the new key, then deploy with the new `JASYPT_ENCRYPTOR_PASSWORD`.
 <a id="jasypt-troubleshooting"></a>
 ### <span style="color:hsl(260,60%,65%)">6.7 Troubleshooting</span>
 
+<img src="images/tables/README/troubleshooting.webp" width="700" alt="Table: Troubleshooting (APPLICATION FAILED TO START · Failed to bind properties under 'spring.datasource.password' to java.lang.String, password authentication failed for user &quot;mtls&quot;)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Troubleshooting -->
 | Symptom | Cause |
 |---|---|
 | `APPLICATION FAILED TO START` · `Failed to bind properties under 'spring.datasource.password' to java.lang.String` | `JASYPT_ENCRYPTOR_PASSWORD` **unset or wrong**, or algorithm / IV generator / iterations differ from those used to encrypt. Unset and wrong look identical, because an unset variable leaves the literal `${JASYPT_ENCRYPTOR_PASSWORD}` as the key |
 | `password authentication failed for user "mtls"` | Decryption worked but the plaintext does not match the DB password |
+
+</details>
 
 The real cause is only logged at debug level. To see it, start with
 `LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_BOOT_DIAGNOSTICS=debug` (or
@@ -349,11 +418,18 @@ encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibl
 
 ### <span style="color:hsl(20,80%,58%)">`GET /api/v1/greetings/{name}?lang={code}`</span>
 
+<img src="images/tables/README/get-api-v1-greetings-name-lang-code.webp" width="700" alt="Table: GET /api/v1/greetings/{name}?lang={code} (name, lang, Authorization)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: GET /api/v1/greetings/{name}?lang={code} -->
 | Param | In | Default | Description |
 |---|---|---|---|
 | `name` | path | — | Name to greet |
 | `lang` | query | `en` | `language_code` in `greeting_template` |
 | `Authorization` | header | — | `Bearer <access token>` from Keycloak with scope `greetings.read`, bound to this connection's client certificate (RFC 8705) |
+
+</details>
 
 **200**
 
@@ -368,6 +444,10 @@ encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibl
 }
 ```
 
+<img src="images/tables/README/status-when.webp" width="700" alt="Table: Status, When (200, 401, 403, 404, (handshake failure))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
 | Status | When |
 |---|---|
 | `200` | Allowed client, valid token, language exists. `callerCn` comes from the certificate, `callerClientId` from the token's `azp` |
@@ -375,6 +455,8 @@ encryption/decryption passwords match`, caused by `EncryptionOperationNotPossibl
 | `403` | Trusted cert, CN not allow-listed. The body is Spring Boot's default error JSON (`application/json`), not a problem detail, because the filter rejects the request before Spring MVC. Also: valid token without scope `greetings.read` |
 | `404` | Unknown `lang` (`application/problem+json`, `detail`: `No greeting template for language 'xx'`) |
 | *(handshake failure)* | No / untrusted client certificate: TLS alert, no HTTP response |
+
+</details>
 
 Actuator (a client cert is always required): `GET /actuator/health` accepts any CA-signed cert
 because it's exempt from the CN check. `GET /actuator/info` needs an allow-listed CN.
@@ -385,17 +467,28 @@ names the Keycloak realm as authorization server, scope `greetings.read`, and
 <a id="configuration-reference"></a>
 ## <span style="color:hsl(30,80%,55%)">8. ⚙️ <a name="h-08-configuration-reference"><img src="images/icons/heading/README/08-configuration-reference.svg" height="36" align="middle" alt="Configuration reference"></a></span>
 
+<img src="images/tables/README/configuration-reference.webp" width="860" alt="Table: Configuration reference (JASYPT_ENCRYPTOR_PASSWORD, DB_HOST / DB_PORT / DB_NAME, DB_USERNAME, SPRING_DATASOURCE_PASSWORD, SSL_KEYSTORE_LOCATION, SSL_TRUSTSTORE_LOCATION, KEYSTORE_PASSWORD / …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Configuration reference -->
 | Env var | Default | Purpose |
 |---|---|---|
 | `JASYPT_ENCRYPTOR_PASSWORD` | *(required)* | Master key to decrypt `ENC(...)` values |
-| `DB_HOST` / `DB_PORT` / `DB_NAME` | `localhost` / `5434` / `mtls_db` | JDBC URL parts |
-| `DB_USERNAME` | `mtls` | DB user |
+| `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` | `localhost` / `5432` / `postgres` | JDBC URL parts |
+| `POSTGRES_USER` | `admin` | DB user |
 | `SPRING_DATASOURCE_PASSWORD` | `ENC(...)` in `application.yml` | Overrides the DB password, plain or `ENC(...)` (env values are decrypted too) |
 | `SSL_KEYSTORE_LOCATION` | `classpath:ssl/service-producer-keystore.p12` | Override to `file:/path` for mounted secrets |
 | `SSL_TRUSTSTORE_LOCATION` | `classpath:ssl/truststore.p12` | Same |
 | `KEYSTORE_PASSWORD` / `TRUSTSTORE_PASSWORD` | `changeit` | Store passwords |
 | `OAUTH_ISSUER_URI` | `http://localhost:8180/realms/mtls-demo` | Token issuer: `iss` must match; discovery + JWKS are read from here |
 | `MTLS_REQUIRE_CERTIFICATE_BOUND_TOKENS` | `true` | `false` also accepts tokens without `cnf`; bound tokens are still checked against the certificate |
+
+</details>
+
+<img src="images/tables/README/property-value.webp" width="700" alt="Table: Property, Value (server.port, spring.security.oauth2.resourceserver.jwt.issuer-uri, spring.security.oauth2.resourceserver.jwt.audiences, server.ssl.client-auth, mtls.allowed-client-cns, …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | Property | Value |
 |---|---|
@@ -406,12 +499,14 @@ names the Keycloak realm as authorization server, scope `greetings.read`, and
 | `mtls.allowed-client-cns` | `[service-consumer]` |
 | `mtls.require-certificate-bound-tokens` | `${MTLS_REQUIRE_CERTIFICATE_BOUND_TOKENS:true}` |
 
+</details>
+
 <a id="running-locally"></a>
 ## <span style="color:hsl(200,80%,55%)">9. 🚀 <a name="h-09-running-locally"><img src="images/icons/heading/README/09-running-locally.svg" height="36" align="middle" alt="Running locally"></a></span>
 
 ```bash
 # from the repo root
-docker compose up -d --wait                      # PostgreSQL 19 on :5434, Keycloak on :8180 and :8543 (mTLS)
+docker compose up -d --wait                      # PostgreSQL 19 on :5432, Keycloak on :8180 and :8543 (mTLS)
 mvn install -DskipTests                          # first, and after oauth-jwt changes: the run below reads oauth-jwt from ~/.m2
 
 cd service-producer
@@ -466,6 +561,11 @@ come from `src/test/resources/ssl`, and the main `truststore.p12` doubles as the
 truststore. Because the class name ends in `Test`, Surefire runs it in the `test` phase, so
 `mvn test` needs Docker as well. It asserts:
 
+<img src="images/tables/README/testing.webp" width="934" alt="Table: Testing (allowListedClientReceivesGreetingFromDatabase, unknownLanguageIsNotFound, trustedButNotAllowListedClientIsForbidden, missingAccessTokenIsUnauthorized, tokenWithoutGreetingsScopeIsForbidden, …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Testing -->
 | Test | Client identity | Token | Expected |
 |---|---|---|---|
 | `allowListedClientReceivesGreetingFromDatabase` | `service-consumer` | bound, `greetings.read` | `200`, `"Bonjour, mtls !"` from DB, `callerClientId` |
@@ -480,6 +580,8 @@ truststore. Because the class name ends in `Test`, Surefire runs it in the `test
 | `protectedResourceMetadataAdvertisesCertificateBoundTokens` | `service-consumer` | none | RFC 9728 document: `resource`, `authorization_servers`, `scopes_supported`, `bearer_methods_supported`, `tls_client_certificate_bound_access_tokens: true` |
 | `healthNeedsNeitherTokenNorAllowListedCn` | `service-unknown` | none | `200` |
 | `handshakeFailsWithoutClientCertificate` | none | — | [`ResourceAccessException`][ResourceAccessException] on a URL that answers `200` with a certificate |
+
+</details>
 
 `ClientCertificateFilterTest` needs no Docker. It checks which paths skip the CN check: only
 `/actuator/health` and the paths below it, judged by the normalized path, so
@@ -546,11 +648,18 @@ service-producer
 **A:** The truststore needs only the CA certificate. The keystore also needs the **private key**, and a
 `.crt` doesn't contain one: it is wherever the CSR was made. For this module:
 
+<img src="images/tables/README/how-do-i-create-a-keystore-and-a-truststore-from-a.webp" width="700" alt="Table: How do I create a keystore and a truststore from a CA-issued .crt file? (service-producer.key: private key from the CSR step, service-producer.crt: certificate issued by the CA, ca.crt: CA certificate, plus …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: How do I create a keystore and a truststore from a CA-issued .crt file? -->
 | File | `service-producer-keystore.p12` | `truststore.p12` |
 |---|---|---|
 | `service-producer.key`: private key from the CSR step | ✅ | ❌ |
 | `service-producer.crt`: certificate issued by the CA | ✅ | ❌ |
 | `ca.crt`: CA certificate, plus any intermediates | ✅ as the chain | ✅ |
+
+</details>
 
 The commands are the same as for the consumer, with `service-producer` in place of `service-consumer`. The
 [consumer README, 12.1](../service-consumer/README.md#qa-keystore-from-crt) has them for openssl and
@@ -648,10 +757,17 @@ In mTLS the server also sends a `CertificateRequest`, and the client must answer
 signature made with its private key. That takes a keystore. Called with and without one, this producer
 answers:
 
+<img src="images/tables/README/how-can-a-service-make-https-calls-without-a-keyst.webp" width="700" alt="Table: How can a service make HTTPS calls without a keystore, and why does mTLS need one? (init(null, trust, null), init(kmf.getKeyManagers(), trust, null))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: How can a service make HTTPS calls without a keystore, and why does mTLS need one? -->
 | Client's `ctx.init(...)` | Result |
 |---|---|
 | `init(null, trust, null)` | `SSLHandshakeException: (certificate_required) Received fatal alert: certificate_required` |
 | `init(kmf.getKeyManagers(), trust, null)` | `200` with `callerCn: service-consumer` |
+
+</details>
 
 The client-side code and the Spring Boot configuration are in the
 [consumer README, 12.7](../service-consumer/README.md#qa-https-without-keystore).
@@ -739,6 +855,11 @@ keytool -genkeypair -alias service-producer -keyalg RSA -keysize 2048 \
 **What we have in a private key.** An RSA private key is a small ASN.1 structure, not just "a
 number" — `openssl rsa -in service-producer.key -text -noout` prints every field:
 
+<img src="images/tables/README/what-is-a-private-key-how-do-you-create-one-and-wh.webp" width="700" alt="Table: What is a private key, how do you create one, and what's inside it? (modulus (n), publicExponent (e), privateExponent (d), prime1, prime2 (p, q), exponent1, exponent2, coefficient)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What is a private key, how do you create one, and what's inside it? -->
 | Field | What it is | Secret? |
 |---|---|---|
 | `modulus` (n) | p × q — also published inside the certificate as the public key's modulus | No (public) |
@@ -747,6 +868,8 @@ number" — `openssl rsa -in service-producer.key -text -noout` prints every fie
 | `prime1`, `prime2` (p, q) | The two random primes whose product is n | **Yes** — leaking either lets an attacker factor n instantly and rederive d |
 | `exponent1`, `exponent2` | d mod (p−1), d mod (q−1) — CRT shortcuts | **Yes** |
 | `coefficient` | q⁻¹ mod p — the third CRT shortcut | **Yes** |
+
+</details>
 
 ```
 Private-Key: (2048 bit, 2 primes)
@@ -778,11 +901,18 @@ MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCsfUDq96n8UaKx
 
 Three headers show up in the wild, and it matters which one a tool expects:
 
+<img src="images/tables/README/three-headers-show-up-in-the-wild-and-it-matters-w.webp" width="700" alt="Table: Three headers show up in the wild, and it matters which one a tool expects (-----BEGIN PRIVATE KEY-----, -----BEGIN RSA PRIVATE KEY-----, -----BEGIN ENCRYPTED PRIVATE KEY-----)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Three headers show up in the wild, and it matters which one a tool expects -->
 | Header | Format | Notes |
 |---|---|---|
 | `-----BEGIN PRIVATE KEY-----` | PKCS#8 | Algorithm-agnostic wrapper (RSA, EC, Ed25519 all use it). What `openssl req -newkey` and `genpkey` produce by default on OpenSSL 3.x — confirmed against this repo's exact command above, so this is what `generate-certs.sh` actually writes |
 | `-----BEGIN RSA PRIVATE KEY-----` | PKCS#1 | RSA-only, older format. OpenSSL 1.1's `genrsa` wrote it; OpenSSL 3 writes it only with `-traditional`. Still seen in older tooling and exports |
 | `-----BEGIN ENCRYPTED PRIVATE KEY-----` | PKCS#8, encrypted | The key content is itself encrypted with a passphrase (`-aes256` at generation) |
+
+</details>
 
 Converting between them re-wraps the same key, it doesn't create a new one:
 `openssl rsa -in key.pem -traditional -out key-pkcs1.pem` → PKCS#1,
@@ -808,6 +938,11 @@ part of CyberArk since 2024) is the enterprise layer that sits **in front of** t
 everything `generate-certs.sh` does by hand here, across every certificate the company owns instead
 of three demo ones:
 
+<img src="images/tables/README/what-is-venafi-used-for-and-does-it-create-the-cer.webp" width="700" alt="Table: What is Venafi used for, and does it create the certificate, private key and public key? (Discovery — scans the network, cloud accounts and Kubernetes clusters for every certificate in use, including ones …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What is Venafi used for, and does it create the certificate, private key and public key? -->
 | Function | What it replaces in this repo |
 |---|---|
 | **Discovery** — scans the network, cloud accounts and Kubernetes clusters for every certificate in use, including ones nobody is tracking | Knowing `service-producer-keystore.p12` exists and expires in 825 days ([4.1](#how-mutual-tls-is-enforced)) |
@@ -815,6 +950,8 @@ of three demo ones:
 | **Policy enforcement** — blocks requests using weak key sizes/algorithms, wrong SANs, disallowed CAs, or too-long validity | Nothing enforces this here — the script just uses whatever's hardcoded |
 | **Renewal & installation** — renews before expiry and pushes the new cert into the target keystore/load balancer/server config, often restarting the service | Re-running `generate-certs.sh` and restarting the app by hand |
 | **Revocation & inventory reporting** | Not needed at demo scale |
+
+</details>
 
 Products: **Trust Protection Platform (TPP)**, self-hosted, and **Venafi Control Plane / Venafi as a
 Service (VaaS)**, SaaS. A separate product, **CodeSign Protect**, does the same job for code-signing
@@ -830,10 +967,16 @@ renewed everywhere it's needed.
 **Does Venafi create the private and public key?** Depends on the enrollment mode — the same two
 options already described generically in [13.2](#qa-ca-private-key):
 
+<img src="images/tables/README/mode-who-generates-the-key-pair-where-the-private.webp" width="700" alt="Table: Mode, Who generates the key pair, Where the private key ends up (Local generation (default for most integrations — an installed Venafi agent, or the requesting software/appliance itself), Central generation …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
 | Mode | Who generates the key pair | Where the private key ends up |
 |---|---|---|
 | **Local generation** (default for most integrations — an installed Venafi agent, or the requesting software/appliance itself) | The endpoint | Never leaves it — only the CSR (public key + subject, [13.6](#qa-private-key)) goes to Venafi and onward to the CA, same as `service-producer.key` in this repo |
 | **Central generation** (for devices that can't build their own CSR — older load balancers, network appliances) | Venafi Platform itself | Generated centrally, delivered to the endpoint (often a password-protected PKCS#12/PFX), and optionally escrowed in Venafi's encrypted vault for recovery |
+
+</details>
 
 Local generation is the safer default, for the same reason [13.2](#qa-ca-private-key) flags CA-side
 key generation as needing care: whoever generates the key has, for at least a moment, seen it. Once
@@ -860,11 +1003,18 @@ creates is one.
 **What's inside it.** Like the private key ([13.6](#qa-private-key)), it's an ASN.1 structure,
 visible with `openssl req -in service-producer.csr -text -noout`:
 
+<img src="images/tables/README/what-is-a-csr-in-detail.webp" width="700" alt="Table: What is a CSR, in detail? (CertificationRequestInfo, signatureAlgorithm, signature)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What is a CSR, in detail? -->
 | Part | Contents | Signed? |
 |---|---|---|
 | `CertificationRequestInfo` | Version, **Subject** (`CN=service-producer, O=com.org`), **Subject Public Key Info** (the public key: modulus + `65537`, [13.6](#qa-private-key)), and **Attributes** — extensions the requester would like in the final cert, typically `subjectAltName` | This is what gets signed |
 | `signatureAlgorithm` | e.g. `sha256WithRSAEncryption` | — |
 | `signature` | A signature **over the `CertificationRequestInfo` bytes, made with the private key** | The proof |
+
+</details>
 
 That signature is the entire point. The CA (or, here, the script standing in for one) recomputes the
 hash of `CertificationRequestInfo` and checks it against the enclosed public key. If it matches,

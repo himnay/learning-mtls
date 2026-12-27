@@ -28,6 +28,11 @@
 <a id="stack"></a>
 ## <span style="color:hsl(278,80%,58%)">1. 🧰 <a name="h-01-stack"><img src="images/icons/heading/README/01-stack.svg" height="36" align="middle" alt="Stack"></a></span>
 
+<img src="images/tables/README/stack.webp" width="860" alt="Table: Stack (Java, Spring Boot, Spring Cloud, Web, HTTP client, JSON, TLS, OAuth 2.0, Boilerplate, Dev loop, Tests, Build)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Stack -->
 | Component    | Version / Detail                                                                                  |
 |--------------|---------------------------------------------------------------------------------------------------|
 | Java         | 27 (`maven.compiler.release` from super-pom; needs JDK 27+)                                       |
@@ -42,6 +47,8 @@
 | Dev loop     | Spring Boot DevTools (auto-restart)                                                               |
 | Tests        | JUnit Jupiter 6, [`@WebMvcTest`][WebMvcTest], Mockito, Spring Security Test (`jwt()`)             |
 | Build        | Maven 3.9+                                                                                        |
+
+</details>
 
 <a id="what-this-service-does"></a>
 ## <span style="color:hsl(56,80%,50%)">2. 🎯 <a name="h-02-what-this-service-does"><img src="images/icons/heading/README/02-what-this-service-does.svg" height="36" align="middle" alt="What this service does"></a></span>
@@ -60,6 +67,11 @@ Callers of `/api/v1/hello` must send a Keycloak token with scope `hello.read`
 
 Both sides validate each other:
 
+<img src="images/tables/README/both-sides-validate-each-other.webp" width="700" alt="Table: Both sides validate each other (consumer → producer server cert, producer ← consumer client cert, consumer → Keycloak :8543 server cert, Keycloak ← consumer client cert)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Both sides validate each other -->
 | Direction | Who validates | Against |
 |---|---|---|
 | consumer → producer server cert | consumer's Feign client (JDK [`HttpClient`][HttpClient]) | `ssl/truststore.p12` (demo root CA) + hostname (`localhost` SAN) |
@@ -67,9 +79,16 @@ Both sides validate each other:
 | consumer → Keycloak `:8543` server cert | the token client's JDK `HttpClient`, same SSL bundle | `ssl/truststore.p12` + hostname (`localhost` SAN) |
 | Keycloak ← consumer client cert | Keycloak's HTTPS listener + `client-x509` authenticator | `keycloak/tls/truststore.p12` + subject DN `O=com.org,CN=service-consumer` |
 
+</details>
+
 <a id="features-used"></a>
 ## <span style="color:hsl(193,80%,58%)">3. ✨ <a name="h-03-features-used"><img src="images/icons/heading/README/03-features-used.svg" height="36" align="middle" alt="Features used"></a></span>
 
+<img src="images/tables/README/features-used.webp" width="780" alt="Table: Features used (Spring Boot SSL bundle (spring.ssl.bundle.jks.service-consumer), OpenFeign client (@FeignClient), @EnableFeignClients(clients = ProducerClient.class), Per-client Feign configuration, …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Features used -->
 | Feature | Where | Why |
 |---|---|---|
 | **Spring Boot SSL bundle** (`spring.ssl.bundle.jks.service-consumer`) | `application.yml` | Single definition of identity + trust, reused for the inbound server *and* the outbound client. |
@@ -86,6 +105,8 @@ Both sides validate each other:
 | **Actuator `info` / `health`** | `management.*`, `info.app.*` | Includes the configured downstream URL. |
 | **Custom banner** | `src/main/resources/banner.txt` | Name, versions, port at startup. |
 
+</details>
+
 <a id="how-the-consumer-does-mutual-tls"></a>
 ## <span style="color:hsl(331,80%,58%)">4. 🔐 <a name="h-04-how-the-consumer-does-mutual-tls"><img src="images/icons/heading/README/04-how-the-consumer-does-mutual-tls.svg" height="36" align="middle" alt="How the consumer does mutual TLS"></a></span>
 
@@ -94,10 +115,17 @@ Both sides validate each other:
 The consumer has one identity, `CN=service-consumer`, and uses it in both directions: as the client
 certificate towards the producer and Keycloak, and as the server certificate on `:9443`.
 
+<img src="images/tables/README/key-material.webp" width="700" alt="Table: Key material (ssl/service-consumer-keystore.p12, ssl/truststore.p12)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Key material -->
 | File (classpath)                     | Contains | Used for |
 |--------------------------------------|----------|----------|
 | `ssl/service-consumer-keystore.p12`  | private key + cert `CN=service-consumer` (EKU `serverAuth,clientAuth`) + CA cert | Client cert sent to the producer; also server cert for `:9443` |
 | `ssl/truststore.p12`                 | demo root CA only | Validating the server certificates of the producer and Keycloak |
+
+</details>
 
 What a certificate, keystore and truststore are is explained in the
 [root README — PKI, keystores, TLS handshake](../README.md#pki).
@@ -183,11 +211,18 @@ Hostname verification stays **on**: the producer cert's SAN must match the host 
 
 ### <span style="color:hsl(20,80%,58%)">`GET /api/v1/hello/{name}?lang={code}`</span>
 
+<img src="images/tables/README/get-api-v1-hello-name-lang-code.webp" width="700" alt="Table: GET /api/v1/hello/{name}?lang={code} (name, lang, Authorization)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: GET /api/v1/hello/{name}?lang={code} -->
 | Param | In | Default | Description |
 |---|---|---|---|
 | `name` | path | — | Name to greet |
 | `lang` | query | `en` | Passed through to the producer |
 | `Authorization` | header | — | `Bearer <access token>` from Keycloak with scope `hello.read` (e.g. client `insomnia-client`) |
+
+</details>
 
 **200**
 
@@ -213,12 +248,19 @@ from the token we sent the producer. Without a token: `401`; with a token lackin
 <a id="error-mapping"></a>
 ## <span style="color:hsl(0,70%,60%)">6. 🚨 <a name="h-06-error-mapping"><img src="images/icons/heading/README/06-error-mapping.svg" height="36" align="middle" alt="Error mapping"></a></span>
 
+<img src="images/tables/README/error-mapping.webp" width="700" alt="Table: Error mapping (TLS handshake fails (untrusted producer cert, producer rejects our cert), connection refused, timeout, Keycloak unreachable or refuses our client certificate (no call to the producer is made), …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Error mapping -->
 | Upstream outcome | Exception | Consumer response |
 |---|---|---|
 | TLS handshake fails (untrusted producer cert, producer rejects our cert), connection refused, timeout | [`feign.RetryableException`][RetryableException] (Feign wraps the [`IOException`][IOException]) | `502` — `service-producer unreachable or TLS handshake failed` |
 | Keycloak unreachable or refuses our client certificate (no call to the producer is made) | `OAuth2AuthorizationException` | `502` — `Could not obtain an access token for service-producer` |
 | Producer `404` (unknown language) | [`FeignException.NotFound`][FeignException] | `404` — `Greeting not found upstream` |
 | Producer `401`/`403`, a redirect, or any other error | `FeignException` | `502` — `service-producer responded <status>`, e.g. `service-producer responded 403` |
+
+</details>
 
 Every error body is `application/problem+json`, for example:
 
@@ -229,6 +271,11 @@ Every error body is `application/problem+json`, for example:
 <a id="configuration-reference"></a>
 ## <span style="color:hsl(30,80%,55%)">7. ⚙️ <a name="h-07-configuration-reference"><img src="images/icons/heading/README/07-configuration-reference.svg" height="36" align="middle" alt="Configuration reference"></a></span>
 
+<img src="images/tables/README/configuration-reference.webp" width="860" alt="Table: Configuration reference (PRODUCER_URL, SSL_KEYSTORE_LOCATION, SSL_TRUSTSTORE_LOCATION, KEYSTORE_PASSWORD / TRUSTSTORE_PASSWORD, OAUTH_ISSUER_URI, OAUTH_CLIENT_ID, OAUTH_MTLS_TOKEN_URI)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Configuration reference -->
 | Env var | Default | Purpose |
 |---|---|---|
 | `PRODUCER_URL` | `https://localhost:8443` | Producer base URL |
@@ -239,6 +286,12 @@ Every error body is `application/problem+json`, for example:
 | `OAUTH_CLIENT_ID` | `service-consumer` | Our client id for tokens to the producer. No secret: the keystore's certificate authenticates us (`tls_client_auth`) |
 | `OAUTH_MTLS_TOKEN_URI` | `https://localhost:8543/realms/mtls-demo/protocol/openid-connect/token` | Keycloak's token endpoint on its HTTPS port that asks for a client certificate |
 
+</details>
+
+<img src="images/tables/README/property-value.webp" width="700" alt="Table: Property, Value (server.port, spring.security.oauth2.resourceserver.jwt.audiences, spring.security.oauth2.client.registration.service-producer.scope, …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
 | Property | Value |
 |---|---|
 | `server.port` | `9443` |
@@ -248,6 +301,8 @@ Every error body is `application/problem+json`, for example:
 | `clients.producer.oauth2-registration-id` | `service-producer` |
 | `clients.producer.ssl-bundle` | `service-consumer` |
 | `clients.producer.timeout` | `5s`: connect timeout of the JDK [`HttpClient`][HttpClient] and Feign's per-request read timeout |
+
+</details>
 
 <a id="running-locally"></a>
 ## <span style="color:hsl(200,80%,55%)">8. 🚀 <a name="h-08-running-locally"><img src="images/icons/heading/README/08-running-locally.svg" height="36" align="middle" alt="Running locally"></a></span>
@@ -296,6 +351,11 @@ mvn -pl service-consumer -am verify   # -am builds oauth-jwt too
 `HelloControllerTest` ([`@WebMvcTest`][WebMvcTest] with `SecurityConfig` imported, `ProducerClient`
 mocked with [`@MockitoBean`][MockitoBean], tokens simulated with Spring Security Test's `jwt()`):
 
+<img src="images/tables/README/testing.webp" width="700" alt="Table: Testing (wrapsUpstreamGreeting, handshakeFailureBecomesBadGateway, upstreamNotFoundPassesThrough, upstreamForbiddenBecomesBadGateway, tokenEndpointFailureBecomesBadGateway, missingAccessTokenIsUnauthorized, …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Testing -->
 | Test | Expected |
 |---|---|
 | `wrapsUpstreamGreeting` | `200`, upstream greeting wrapped with `consumer` field |
@@ -306,15 +366,23 @@ mocked with [`@MockitoBean`][MockitoBean], tokens simulated with Spring Security
 | `missingAccessTokenIsUnauthorized` | no token → `401` |
 | `tokenWithoutHelloScopeIsForbidden` | token with `SCOPE_greetings.read` only → `403` |
 
+</details>
+
 `MtlsTokenRequestTest` ([`@SpringBootTest`][SpringBootTest]) runs this module's real clients and its own
 keystore over real TLS. A JDK `HttpsServer` on `127.0.0.1` requires a client certificate and plays both
 Keycloak's token endpoint and the producer:
+
+<img src="images/tables/README/test-expected.webp" width="860" alt="Table: Test, Expected (tokenRequestAuthenticatesWithTheFeignBundlesCertificateAndNoSecret, producerCallPresentsTheSameCertificateAndTheTokenBoundToIt, redirectFromTheProducerIsNotFollowed)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
 
 | Test | Expected |
 |---|---|
 | `tokenRequestAuthenticatesWithTheFeignBundlesCertificateAndNoSecret` | The handshake carries the SSL bundle's certificate (`O=com.org,CN=service-consumer`). The form has `grant_type`, `client_id` and `scope`, but no `client_secret` or `client_assertion`, and there is no `Authorization` header. The returned token is the one the manager hands out |
 | `producerCallPresentsTheSameCertificateAndTheTokenBoundToIt` | The Feign call presents the same certificate and sends the token as `Authorization: Bearer` |
 | `redirectFromTheProducerIsNotFollowed` | A `302` to a plain-HTTP server fails with status `302`, and that server gets no request |
+
+</details>
 
 The producer's own checks are tested in `service-producer`'s `MtlsIntegrationTest`, with that module's
 separately issued `CN=service-consumer` test keystore. No automated test runs both applications
@@ -376,11 +444,18 @@ service-consumer
 wherever the CSR was generated, either a `.key` file (openssl) or the keystore you ran
 `keytool -certreq` against.
 
+<img src="images/tables/README/how-do-i-create-a-keystore-and-a-truststore-from-a.webp" width="700" alt="Table: How do I create a keystore and a truststore from a CA-issued .crt file? (service-consumer.key: private key from the CSR step, service-consumer.crt: certificate issued by the CA, ca.crt: CA certificate, plus …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: How do I create a keystore and a truststore from a CA-issued .crt file? -->
 | File | `service-consumer-keystore.p12` | `truststore.p12` |
 |---|---|---|
 | `service-consumer.key`: private key from the CSR step | ✅ | ❌ |
 | `service-consumer.crt`: certificate issued by the CA | ✅ | ❌ |
 | `ca.crt`: CA certificate, plus any intermediates | ✅ as the chain | ✅ |
+
+</details>
 
 **Keystore, when the CSR was made with openssl** (the key is a `.key` file). This is what
 `generate-certs.sh` does:
@@ -485,6 +560,11 @@ managers inside those contexts, the truststore through their trust managers. A r
 already-open connection touches neither. Neither store encrypts any data either: the private key only
 signs the handshake, and the traffic is encrypted with session keys that the handshake agrees on.
 
+<img src="images/tables/README/when-exactly-are-the-keystore-and-the-truststore-u.webp" width="700" alt="Table: When exactly are the keystore and the truststore used? (Startup, A caller opens a connection to :9443, New connection to Keycloak :8543 or to the producer, Next calls over the same connection, New connection …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: When exactly are the keystore and the truststore used? -->
 | When | Keystore `service-consumer-keystore.p12` | Truststore `truststore.p12` |
 |---|---|---|
 | Startup | read once, then built into all three `SSLContext`s | read once, then built into all three `SSLContext`s |
@@ -492,6 +572,8 @@ signs the handshake, and the traffic is encrypted with session keys that the han
 | New connection to Keycloak `:8543` or to the producer | ✅ answers the server's `CertificateRequest` | ✅ checks the server's certificate chain and hostname |
 | Next calls over the same connection | ❌ | ❌ |
 | New connection that resumes the TLS session | ❌ | ❌ |
+
+</details>
 
 <a id="qa-stores-at-startup"></a>
 ### <span style="color:hsl(45,80%,50%)">12.4 What Spring Boot does at startup</span>
@@ -601,6 +683,11 @@ any REST API, or the other way round?
 service must prove who it is in a TLS handshake. A **truststore** holds the CA certificates used to
 check *the other side*.
 
+<img src="images/tables/README/does-a-service-need-a-keystore-if-it-only-calls-an.webp" width="700" alt="Table: Does a service need a keystore if it only calls another service, or only serves one? (Only calls other services, Only calls other services, Only serves an API, Only serves an API, Only serves an API, TLS ends …)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: Does a service need a keystore if it only calls another service, or only serves one? -->
 | Service | TLS mode | Keystore | Truststore |
 |---|---|---|---|
 | Only calls other services | one-way TLS (ordinary HTTPS) | ❌ not needed | only if the server's CA isn't already trusted by the JDK (`cacerts`), e.g. a private CA like the demo CA here |
@@ -608,6 +695,8 @@ check *the other side*.
 | Only serves an API | HTTPS | ✅ its server certificate and key | ❌ not needed |
 | Only serves an API | mTLS (`client-auth: need`) | ✅ | ✅ the CAs whose client certificates it accepts |
 | Only serves an API, TLS ends in front of it (ingress, load balancer, service mesh) | plain HTTP inside | ❌ | ❌ |
+
+</details>
 
 - **A pure client using ordinary HTTPS needs no keystore.** Calling a public API only requires
   trusting the server's CA, and the JDK's default truststore already holds the public CAs. There is
@@ -737,10 +826,17 @@ presenting a certificate *and* signing the handshake with the matching private k
 can't do that, because it holds only public CA certificates. So the calling service needs both
 stores, for two different jobs:
 
+<img src="images/tables/README/how-can-a-service-make-https-calls-without-a-keyst.webp" width="700" alt="Table: How can a service make HTTPS calls without a keystore, and why does mTLS need one? (Truststore (CA certificates), Keystore (own private key + certificate chain))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: How can a service make HTTPS calls without a keystore, and why does mTLS need one? -->
 | Store | Job in the mTLS handshake | Becomes, inside the `SSLContext` |
 |---|---|---|
 | **Truststore** (CA certificates) | Verify the *server's* certificate chain and hostname | trust managers, from `TrustManagerFactory` |
 | **Keystore** (own private key + certificate chain) | Answer the server's `CertificateRequest`: send the *client* certificate chain and sign `CertificateVerify` with the private key | key managers, from `KeyManagerFactory` |
+
+</details>
 
 In the message flow, three things are added to the diagram above: the server sends a
 `CertificateRequest`, and the client answers with its own `Certificate` and `CertificateVerify`. The
@@ -770,10 +866,16 @@ HttpClient mtlsClient = HttpClient.newBuilder().sslContext(ctx).build();
 Run on JDK 27 against the producer, which runs `client-auth: need`, the difference is exactly that
 argument:
 
+<img src="images/tables/README/ctx-init-result.webp" width="700" alt="Table: ctx.init(...), Result (init(null, trust, null), init(kmf.getKeyManagers(), trust, null))">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
 | `ctx.init(...)` | Result |
 |---|---|
 | `init(null, trust, null)` | `SSLHandshakeException: (certificate_required) Received fatal alert: certificate_required` |
 | `init(kmf.getKeyManagers(), trust, null)` | `200` with `callerCn: service-consumer` |
+
+</details>
 
 **In Spring Boot you don't write that code.** A bundle that holds both stores does it:
 
@@ -821,12 +923,19 @@ This repo already works that way:
 
 What goes into the shared truststore, and what doesn't:
 
+<img src="images/tables/README/what-goes-into-the-shared-truststore-and-what-does.webp" width="700" alt="Table: What goes into the shared truststore, and what doesn't (The CA certificate (root, plus intermediates the peers don't send), Each service's own (leaf) certificate, Hostnames, Private keys)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What goes into the shared truststore, and what doesn't -->
 | Item | In the truststore? | Why |
 |---|---|---|
 | The CA certificate (root, plus intermediates the peers don't send) | ✅ | Path validation needs only this: each side's certificate must chain up to it. |
 | Each service's own (leaf) certificate | ❌ normally | Trusting the CA already accepts every certificate it issues. Adding leaves is *pinning*, and then every renewal means updating the other side's truststore: exactly the exchange you want to avoid. |
 | Hostnames | ❌ never | A truststore holds no hostnames. The client compares the host it dialled with the SAN inside the *server's* certificate (`DNS:localhost` and `IP:127.0.0.1` here). |
 | Private keys | ❌ never | They belong in each service's own **keystore**, which is never shared. |
+
+</details>
 
 When both services call each other:
 
@@ -904,11 +1013,18 @@ openssl x509 -in service-consumer.crt -pubkey -noout > consumer-pub.pem
 openssl dgst -sha256 -sigopt rsa_padding_mode:pss -verify consumer-pub.pem -signature transcript.sig transcript.bin
 ```
 
+<img src="images/tables/README/what-is-signing-during-the-tls-handshake-and-why-d.webp" width="700" alt="Table: What is signing during the TLS handshake, and why does it need a private key? (the consumer's public key, the consumer's public key, the producer's public key)">
+
+<details><summary>Table as text (to search, copy and use the links)</summary>
+
+<!-- title: What is signing during the TLS handshake, and why does it need a private key? -->
 | Verified with | Data | Result (OpenSSL 3.5) |
 |---|---|---|
 | the consumer's public key | unchanged | `Verified OK` |
 | the consumer's public key | one byte changed | `Verification failure` (`bad signature`) |
 | the producer's public key | unchanged | `Verification failure` |
+
+</details>
 
 The signature is 256 bytes, the size of the 2048-bit RSA key.
 
