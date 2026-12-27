@@ -178,7 +178,8 @@ the module READMEs ([consumer](service-consumer/README.md#api), [producer](servi
 | [`service-producer`](service-producer) | mTLS server; reads greetings from PostgreSQL; CN allow-list; Jasypt-encrypted DB password; OAuth 2.0 resource server (scope `greetings.read`) | [README](service-producer/README.md) |
 | [`service-consumer`](service-consumer) | mTLS client; calls the producer with its client cert via an OpenFeign client ([`@FeignClient`][FeignClient]) on the SSL bundle, plus a client-credentials token bound to that certificate (RFC 8705); resource server for its own API (scope `hello.read`) | [README](service-consumer/README.md) |
 | [`oauth-jwt`](oauth-jwt) | Library: `KidJwtDecoder` — validates access tokens with Auth0 java-jwt, key picked by `kid` from the JWKS via jwks-rsa; `CertificateBoundTokenValidator` — RFC 8705 check of `cnf.x5t#S256` against the client certificate | [README](oauth-jwt/README.md) |
-| `docker-compose.yml` | PostgreSQL `19` for the producer (host port 5432); Keycloak `26.8.2` (host ports 8180 HTTP, 8543 HTTPS with client certificates) | [20.2](#oauth2-keycloak) |
+| `docker-compose.postgres.yml` | PostgreSQL `19` for the producer (host port 5432), shared by all projects |  |
+| `docker-compose.yml` | Keycloak `26.8.2` (host ports 8180 HTTP, 8543 HTTPS with client certificates) | [20.2](#oauth2-keycloak) |
 | [`keycloak/realm-mtls-demo.json`](keycloak/realm-mtls-demo.json) | Realm `mtls-demo`: clients, scopes, demo user — imported on Keycloak's first start | [20.3](#oauth2-realm) |
 | `keycloak/tls/`, [`keycloak/generate-certs.sh`](keycloak/generate-certs.sh) | Keycloak's HTTPS keystore and the truststore that checks client certificates, both from the demo CA | [20.10](#oauth2-rfc8705) |
 | `certs/out/` (git-ignored) | Shared root CA (`ca.key`, `ca.crt`) + PEM copies for `curl` / `openssl`. Written by the generate scripts, or extracted from the committed stores ([Quick start](#quick-start)) | — |
@@ -1904,8 +1905,9 @@ Reading the trace:
 </details>
 
 ```bash
-# 1. PostgreSQL 19 on :5432, Keycloak 26.8 on :8180 (HTTP) and :8543 (HTTPS + client certificate);
+# 1. PostgreSQL 19 on :5432, shared by all projects (this one uses the schema mtls), and Keycloak 26.8 on :8180 (HTTP) and :8543 (HTTPS + client certificate);
 #    imports realm mtls-demo; ~30 s
+docker compose -f docker-compose.postgres.yml up -d --wait
 docker compose up -d --wait
 
 # 2. Build, test and install the modules into ~/.m2: step 4 runs each service from its own folder,

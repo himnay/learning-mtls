@@ -13,7 +13,10 @@ spring:
     username: ${POSTGRES_USER:admin}
     # Jasypt-encrypted; decrypted at startup with JASYPT_ENCRYPTOR_PASSWORD (see README)
     password: ENC(STJgcxInBJnEC6OpBxJVEgxPsj4ZujHoDWVHZFtRPCqlg0wHKZK0bJHlgH9cC9tV)
+    hikari:
+      schema: mtls   # own schema: other projects use the same database
   flyway:
+    default-schema: mtls   # Flyway creates it at the first start
     enabled: true
     locations: classpath:db/migration
   mvc:
